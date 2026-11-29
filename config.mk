@@ -3,7 +3,9 @@
 # Optional: build your compiler once before testing. Leave empty if prebuilt.
 # {runtime} will be linked into every program.
 # Write shared runtime assembly there if your IR/CODEGEN output references it.
-BUILD = cmake -S . -B build -DBUILD_TESTING=OFF && cmake --build build -j4 && \
+BUILD = cmake -S . -B build -DBUILD_TESTING=OFF && \
+    cmake --build build --target antlr4_static -j2 && \
+    cmake --build build -j1 && \
     $(CLANG) -S runtime/runtime.c -o {runtime} \
         --target=riscv32-unknown-none-elf -march=rv32im -mabi=ilp32 \
         -O2 -fno-builtin -mllvm -riscv-no-aliases && \
