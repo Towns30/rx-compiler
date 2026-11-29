@@ -37,11 +37,6 @@ void printTree(antlr4::tree::ParseTree *node, const rx::RxParser &parser,
 
 int main(int argc, char *argv[])
 {
-  if (argc != 2)
-  {
-    std::cerr << "Usage: rx-parser <source.rx>\n";
-    return 2;
-  }
   std::ifstream source(argv[1]);
   if (!source)
   {
@@ -69,7 +64,7 @@ int main(int argc, char *argv[])
   }
   ir::IRGenerator ir_generator(ast_tree.get());
   ir::Module module = ir_generator.generateIR(semantic_context);
-  std::ofstream output("ir_output.ll");
+  std::ofstream output(argv[2]);
   ir::IRPrinter ir_printer(module.ir_type_table_, output);
   ir_printer.printIR(module);
   return 0;

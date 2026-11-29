@@ -6,16 +6,16 @@
 BUILD = cmake -S . -B build -DBUILD_TESTING=OFF && \
     cmake --build build --target antlr4_static -j2 && \
     cmake --build build -j1 && \
-    $(CLANG) -S runtime/runtime.c -o {runtime} \
+    clang-22 -S runtime/runtime.c -o {runtime} \
         --target=riscv32-unknown-none-elf -march=rv32im -mabi=ilp32 \
         -O2 -fno-builtin -mllvm -riscv-no-aliases && \
-    $(PYTHON) scripts/strip_asm_debug.py {runtime}
+    python3 scripts/strip_asm_debug.py {runtime}
 
 # Required for semantic tests: exit 0 to accept {source}, 1 to reject it.
 SEMANTIC = ./build/rx-compiler {source}
 
 # Required for IR tests: write RV32 LLVM IR to {output} (.ll).
-IR = ./build/rx-compiler {source} && cp ir_output.ll {output}
+IR = ./build/rx-compiler {source} {output}
 
 # Required for codegen/optimization tests: write RV32IM assembly to {output} (.s).
 CODEGEN = RUST_MIN_STACK=16777216 RX_SOURCE={source} $(REFERENCE_RUSTC) --crate-type=staticlib \
