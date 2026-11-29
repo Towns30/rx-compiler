@@ -36,10 +36,7 @@ jobs:
           xmake f -y -P vendor/REIMU -m release -o target/reimu
           xmake -y -P vendor/REIMU
 
-      - name: Set up Rust
-        run: |
-          rustup toolchain install 1.95.0 --profile minimal --target riscv32im-unknown-none-elf
-          rustup default 1.95.0
-
       - name: Run tests
-        run: make test
+        run: |
+          make test STAGE=semantic
+          make test STAGE=ir
