@@ -109,6 +109,8 @@ private:
                       semantic::SemanticContext &semantic_ctx);
   FunctionId getOrCreateCloneFunction(semantic::TypeId type_id,
                                       semantic::SemanticContext &semantic_ctx);
+  FunctionId getOrCreateEqFunction(semantic::TypeId type_id,
+                                   semantic::SemanticContext &semantic_ctx);
   Operand applyCoercion(Operand operand, const semantic::ExprInfo &expr_info);
   semantic::TypeId getDereferencedTypeId(
       semantic::TypeId type_id, semantic::DerefKind deref_kind,
@@ -156,6 +158,7 @@ private:
   std::unordered_map<semantic::TypeId, IRTypeId>
       semantic_type_id_to_ir_type_id_;
   std::unordered_map<semantic::TypeId, FunctionId> clone_func_ids_;
+  std::unordered_map<semantic::TypeId, FunctionId> eq_func_ids_;
   std::unordered_map<semantic::LocalId, Value> localid_to_place_;
   std::vector<LoopContext> loop_stack_;
 

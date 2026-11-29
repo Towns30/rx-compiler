@@ -2235,10 +2235,216 @@ IRGenerator::getOrCreateCloneFunction(semantic::TypeId type_id,
   return clone_func_id;
 }
 
+FunctionId
+IRGenerator::getOrCreateEqFunction(semantic::TypeId type_id,
+                                   semantic::SemanticContext &semantic_ctx)
+{
+  if (dynamic_cast<const semantic::IntegerSemType *>(
+          &semantic_ctx.getType(type_id)))
+  {
+    // 所有整数类型共用同一个相等比较函数
+    type_id = semantic_ctx.getBuiltinTypeId("i32").value();
+  }
+  auto it = eq_func_ids_.find(type_id);
+  if (it != eq_func_ids_.end())
+  {
+    return it->second;
+  }
+  // 先登记声明
+  FunctionId eq_func_id = next_runtime_func_id;
+  next_runtime_func_id++;
+  IRTypeId ptr_type_id = module_.ir_type_table_.getOrCreatePointerType();
+  IRTypeId bool_type_id = module_.ir_type_table_.getOrCreateIntegerType(1);
+  IRTypeId target_ir_type_id = lowerType(type_id, semantic_ctx);
+  Value lhs_ptr = newValue(ptr_type_id);
+  Value rhs_ptr = newValue(ptr_type_id);
+  Function eq_func{.func_id_ = eq_func_id,
+                   .return_type_id_ = bool_type_id,
+                   .arg_values_ = {lhs_ptr, rhs_ptr}};
+  module_.functions_.emplace(eq_func_id, eq_func);
+  eq_func_ids_.emplace(type_id, eq_func_id);
+  // 保存外层光标
+  auto saved_func_id = current_function_id_;
+  auto saved_block_id = current_block_id_;
+  auto saved_block_index = current_block_index_;
+  // 切换到相等比较函数
+  current_function_id_ = eq_func_id;
+  BlockId entry_block_id = newBlock();
+  setInsertPoint(entry_block_id);
+  // 分发
+  const semantic::SemType &sem_type = semantic_ctx.getType(type_id);
+  if (dynamic_cast<const semantic::IntegerSemType *>(&sem_type) ||
+      dynamic_cast<const semantic::BoolSemType *>(&sem_type))
+  {
+    Value lhs_val = emitLoad(target_ir_type_id, lhs_ptr);
+    Value rhs_val = emitLoad(target_ir_type_id, rhs_ptr);
+    Value eq_result = emitCompare(CompareOp::Equal, lhs_val, rhs_val);
+    emitReturn(eq_result);
+  }
+  else if (const auto *ref_type =
+               dynamic_cast<const semantic::ReferenceSemType *>(&sem_type))
+  {
+    Value lhs_inner_ptr = emitLoad(ptr_type_id, lhs_ptr);
+    Value rhs_inner_ptr = emitLoad(ptr_type_id, rhs_ptr);
+    FunctionId inner_eq_id =
+        getOrCreateEqFunction(ref_type->inner_type_id_, semantic_ctx);
+    emitReturn(emitCall(inner_eq_id, {lhs_inner_ptr, rhs_inner_ptr}).value());
+  }
+  else if (const auto *box_type =
+               dynamic_cast<const semantic::BoxSemType *>(&sem_type))
+  {
+    Value lhs_elem_ptr = emitLoad(ptr_type_id, lhs_ptr);
+    Value rhs_elem_ptr = emitLoad(ptr_type_id, rhs_ptr);
+    FunctionId elem_eq_id =
+        getOrCreateEqFunction(box_type->element_type_id_, semantic_ctx);
+    emitReturn(emitCall(elem_eq_id, {lhs_elem_ptr, rhs_elem_ptr}).value());
+  }
+  else if (const auto *struct_type =
+               dynamic_cast<const semantic::StructSemType *>(&sem_type))
+  {
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    const auto &members =
+        semantic_ctx.structs_[struct_type->struct_id_].members_;
+    BlockId false_block_id = newBlock();
+    for (std::size_t i = 0; i < members.size(); i++)
+    {
+      Value lhs_field_ptr = emitGetElementPtr(
+          target_ir_type_id, lhs_ptr,
+          {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+           IntegerConst{.value_ = i, .type_id_ = int32_type_id}});
+      Value rhs_field_ptr = emitGetElementPtr(
+          target_ir_type_id, rhs_ptr,
+          {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+           IntegerConst{.value_ = i, .type_id_ = int32_type_id}});
+      FunctionId field_eq_id =
+          getOrCreateEqFunction(members[i].type_id_, semantic_ctx);
+      Value field_eq =
+          emitCall(field_eq_id, {lhs_field_ptr, rhs_field_ptr}).value();
+      BlockId next_block_id = newBlock();
+      emitBranch(field_eq, next_block_id, false_block_id);
+      setInsertPoint(next_block_id);
+    }
+    // 最后一个块返回true
+    emitReturn(IntegerConst{.value_ = 1, .type_id_ = bool_type_id});
+    // false block
+    setInsertPoint(false_block_id);
+    emitReturn(IntegerConst{.value_ = 0, .type_id_ = bool_type_id});
+  }
+  else if (const auto *array_type =
+               dynamic_cast<const semantic::ArraySemType *>(&sem_type))
+  {
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    // 分配index_addr
+    Value index_ptr = emitAlloca(int32_type_id);
+    emitStore(IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index_ptr);
+    FunctionId elem_eq_id =
+        getOrCreateEqFunction(array_type->element_type_id_, semantic_ctx);
+    BlockId cond_block_id = newBlock();
+    BlockId body_block_id = newBlock();
+    BlockId true_block_id = newBlock();
+    BlockId false_block_id = newBlock();
+    emitJump(cond_block_id);
+    // cond块
+    setInsertPoint(cond_block_id);
+    Value index = emitLoad(int32_type_id, index_ptr);
+    Value cond = emitCompare(
+        CompareOp::UnsignedLess, index,
+        IntegerConst{.value_ = static_cast<std::uint64_t>(array_type->length_),
+                     .type_id_ = int32_type_id});
+    emitBranch(cond, body_block_id, true_block_id);
+    // body块
+    setInsertPoint(body_block_id);
+    Value lhs_elem_ptr = emitGetElementPtr(
+        target_ir_type_id, lhs_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index});
+    Value rhs_elem_ptr = emitGetElementPtr(
+        target_ir_type_id, rhs_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index});
+    Value next_index = emitBinary(
+        BinaryOp::Add, index,
+        IntegerConst{.value_ = 1, .type_id_ = int32_type_id});// index++
+    emitStore(next_index, index_ptr);
+    Value elem_eq =
+        emitCall(elem_eq_id, {lhs_elem_ptr, rhs_elem_ptr}).value();
+    emitBranch(elem_eq, cond_block_id, false_block_id);
+    // true块
+    setInsertPoint(true_block_id);
+    emitReturn(IntegerConst{.value_ = 1, .type_id_ = bool_type_id});
+    // false块
+    setInsertPoint(false_block_id);
+    emitReturn(IntegerConst{.value_ = 0, .type_id_ = bool_type_id});
+  }
+  else if (const auto *vec_type =
+               dynamic_cast<const semantic::VecSemType *>(&sem_type))
+  {
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    // len_cond块，要初始化index, load出data
+    Value index_ptr = emitAlloca(int32_type_id);
+    emitStore(IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index_ptr);
+    Value lhs_data_field = emitGetElementPtr(
+        target_ir_type_id, lhs_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+         IntegerConst{.value_ = 0, .type_id_ = int32_type_id}});
+    Value lhs_data = emitLoad(ptr_type_id, lhs_data_field);
+    Value rhs_data_field = emitGetElementPtr(
+        target_ir_type_id, rhs_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+         IntegerConst{.value_ = 0, .type_id_ = int32_type_id}});
+    Value rhs_data = emitLoad(ptr_type_id, rhs_data_field);
+    Value lhs_len = loadVecLen(lhs_ptr, type_id, semantic_ctx);
+    Value rhs_len = loadVecLen(rhs_ptr, type_id, semantic_ctx);
+    IRTypeId elem_ir_type_id =
+        lowerType(vec_type->element_type_id_, semantic_ctx);
+    FunctionId elem_eq_id =
+        getOrCreateEqFunction(vec_type->element_type_id_, semantic_ctx);
+    Value len_eq = emitCompare(CompareOp::Equal, lhs_len, rhs_len);
+
+    BlockId cond_block_id = newBlock();
+    BlockId body_block_id = newBlock();
+    BlockId true_block_id = newBlock();
+    BlockId false_block_id = newBlock();
+    emitBranch(len_eq, cond_block_id, false_block_id);
+    // cond 块：index < lhs_len
+    setInsertPoint(cond_block_id);
+    Value index = emitLoad(int32_type_id, index_ptr);
+    Value cond = emitCompare(CompareOp::UnsignedLess, index, lhs_len);
+    emitBranch(cond, body_block_id, true_block_id);
+    // body 块：GEP 算元素地址、index++，eq元素
+    setInsertPoint(body_block_id);
+    Value lhs_elem_ptr = emitGetElementPtr(elem_ir_type_id, lhs_data, {index});
+    Value rhs_elem_ptr = emitGetElementPtr(elem_ir_type_id, rhs_data, {index});
+    Value next_index = emitBinary(
+        BinaryOp::Add, index,
+        IntegerConst{.value_ = 1, .type_id_ = int32_type_id});
+    emitStore(next_index, index_ptr);
+    Value elem_eq =
+        emitCall(elem_eq_id, {lhs_elem_ptr, rhs_elem_ptr}).value();
+    emitBranch(elem_eq, cond_block_id, false_block_id);
+    // true 块
+    setInsertPoint(true_block_id);
+    emitReturn(IntegerConst{.value_ = 1, .type_id_ = bool_type_id});
+    // false 块
+    setInsertPoint(false_block_id);
+    emitReturn(IntegerConst{.value_ = 0, .type_id_ = bool_type_id});
+  }
+  // 恢复外层光标
+  current_function_id_ = saved_func_id;
+  current_block_id_ = saved_block_id;
+  current_block_index_ = saved_block_index;
+  return eq_func_id;
+}
+
 Operand IRGenerator::generateEquality(semantic::TypeId type_id,
                                       Operand lhs_operand, Operand rhs_operand,
                                       semantic::SemanticContext &semantic_ctx)
 {
+  IRTypeId value_ir_type_id = lowerType(type_id, semantic_ctx);
+  Value lhs_ptr = emitAlloca(value_ir_type_id);
+  emitStore(lhs_operand, lhs_ptr);
+  Value rhs_ptr = emitAlloca(value_ir_type_id);
+  emitStore(rhs_operand, rhs_ptr);
+  FunctionId eq_func_id = getOrCreateEqFunction(type_id, semantic_ctx);
+  return emitCall(eq_func_id, {lhs_ptr, rhs_ptr}).value();
 }
 
 semantic::TypeId
