@@ -6,10 +6,7 @@
 BUILD = cmake -S . -B build -DBUILD_TESTING=OFF && \
     cmake --build build --target antlr4_static -j2 && \
     cmake --build build -j1 && \
-    clang-22 -S runtime/runtime.c -o {runtime} \
-        --target=riscv32-unknown-none-elf -march=rv32im -mabi=ilp32 \
-        -O2 -fno-builtin -mllvm -riscv-no-aliases && \
-    python3 scripts/strip_asm_debug.py {runtime}
+    cp runtime/runtime.s {runtime}
 
 # Required for semantic tests: exit 0 to accept {source}, 1 to reject it.
 SEMANTIC = ./build/rx-compiler {source}
