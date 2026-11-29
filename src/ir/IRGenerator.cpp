@@ -15,7 +15,31 @@ Module IRGenerator::generateIR(semantic::SemanticContext &semantic_ctx)
   fillFunctionDef(semantic_ctx);
   registerExternalFunctions(semantic_ctx);
   generateFunctionBody(semantic_ctx);
+  generateEntryMain(semantic_ctx);
   return module_;
+}
+
+void IRGenerator::generateEntryMain(semantic::SemanticContext &semantic_ctx)
+{
+  // 添加自建main函数
+  FunctionId source_main_id =
+      semantic_ctx.func_const_name_to_symbol_.at("main").index_;
+  IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+  FunctionId entry_main_id = next_runtime_func_id;
+  next_runtime_func_id++;
+  Function entry_main{.func_id_ = entry_main_id,
+                      .return_type_id_ = int32_type_id,
+                      .arg_values_ = {}};
+  // main名字需要被打印
+  module_.functions_.emplace(entry_main_id, entry_main);
+  module_.selected_function_id_to_names_.emplace(entry_main_id, "main");
+  module_.selected_function_name_to_function_id_.emplace("main", entry_main_id);
+  // 调用原main函数并返回0
+  current_function_id_ = entry_main_id;
+  BlockId entry_block_id = newBlock();
+  setInsertPoint(entry_block_id);
+  emitCall(source_main_id, {});
+  emitReturn(IntegerConst{.value_ = 0, .type_id_ = int32_type_id});
 }
 
 IRTypeId IRGenerator::lowerType(semantic::TypeId semantic_type_id,

@@ -135,6 +135,7 @@ private:
                   BlockId false_block_id);
   void emitReturn(std::optional<Operand> operand = std::nullopt);
   void generateFunctionBody(semantic::SemanticContext &semantic_ctx);
+  void generateEntryMain(semantic::SemanticContext &semantic_ctx);
   Value newValue(IRTypeId type_id);
   BlockId newBlock();
   BasicBlock &getBlock(BlockId block_id);
