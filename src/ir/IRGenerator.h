@@ -27,6 +27,12 @@ private:
     std::vector<PhiIncoming> break_incomings_;
   };
 
+  struct TypeLayout
+  {
+    std::size_t size_ = 0;
+    std::size_t align_ = 1;
+  };
+
   // 约定若终止operand为空
   ExprResult generateExpr(const Expr *expr,
                           semantic::SemanticContext &semantic_ctx);
@@ -89,6 +95,20 @@ private:
                                 semantic::SemanticContext &semantic_ctx);
   ExprResult generateMethodCallExpr(const MethodCallExpr *method_call_expr,
                                     semantic::SemanticContext &semantic_ctx);
+  ExprResult generateMethodReceiver(const MethodCallExpr *method_call_expr,
+                                    semantic::SemanticContext &semantic_ctx);
+  Value loadVecLen(Value vec_addr, semantic::TypeId vec_type_id,
+                   semantic::SemanticContext &semantic_ctx);
+  Value loadVecCapacity(Value vec_addr, semantic::TypeId vec_type_id,
+                              semantic::SemanticContext &semantic_ctx);
+  void emitVecPush(Value vec_addr, Operand element_operand,
+                   semantic::TypeId vec_type_id,
+                   semantic::SemanticContext &semantic_ctx);
+  Value emitVecRemove(Value vec_addr, Operand index_operand,
+                      semantic::TypeId vec_type_id,
+                      semantic::SemanticContext &semantic_ctx);
+  FunctionId getOrCreateCloneFunction(semantic::TypeId type_id,
+                                      semantic::SemanticContext &semantic_ctx);
   Operand applyCoercion(Operand operand, const semantic::ExprInfo &expr_info);
   semantic::TypeId getDereferencedTypeId(
       semantic::TypeId type_id, semantic::DerefKind deref_kind,
@@ -104,6 +124,7 @@ private:
   Value emitBinary(BinaryOp op, Operand lhs_operand, Operand rhs_operand);
   Value emitCompare(CompareOp op, Operand lhs_operand, Operand rhs_operand);
   Value emitCast(CastOp op, Operand operand, IRTypeId to_type_id);
+  std::optional<Value> emitCall(FunctionId func_id, std::vector<Operand> arguments);
   Value emitGetElementPtr(IRTypeId type_id, Value ptr,
                           std::vector<Operand> indices);
   Value emitPhi(IRTypeId type_id, std::vector<PhiIncoming> incomings);
@@ -124,11 +145,17 @@ private:
   void fillFunctionDef(semantic::SemanticContext &semantic_ctx);
   IRTypeId lowerType(semantic::TypeId semantic_type_id,
                      semantic::SemanticContext &semantic_ctx);
+  TypeLayout getTypeLayout(IRTypeId ir_type_id);
+  void registerExternalFunctions(semantic::SemanticContext &semantic_ctx);
 
   Module module_;
   const Crate *crate_;
+  StructId next_internal_struct_id_ = 0;
+  FunctionId next_runtime_func_id = 0;
+  std::unordered_map<IRTypeId, TypeLayout> ir_type_id_to_type_layout_;
   std::unordered_map<semantic::TypeId, IRTypeId>
       semantic_type_id_to_ir_type_id_;
+  std::unordered_map<semantic::TypeId, FunctionId> clone_func_ids_;
   std::unordered_map<semantic::LocalId, Value> localid_to_place_;
   std::vector<LoopContext> loop_stack_;
 

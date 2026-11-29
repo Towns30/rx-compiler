@@ -9,16 +9,25 @@ IRPrinter::IRPrinter(IRTypeTable &ir_type_table, std::ostream &output)
 {
 }
 
-// 函数定义和调用统一使用编号作为符号名
-void IRPrinter::printFunctionName(FunctionId func_id)
+void IRPrinter::printFunctionName(FunctionId func_id, const Module *module)
 {
+  if (module != nullptr)
+  {
+    const auto &names = module->selected_function_id_to_names_;
+    auto it = names.find(func_id);
+    if (it != names.end())
+    {
+      output_ << '@' << it->second;
+      return;
+    }
+  }
   output_ << "@f" << func_id;
 }
 
 void IRPrinter::printIR(const Module &module)
 {
   output_ << "target triple = \"riscv32-unknown-elf\"\n\n";
-  // 按编号打印，避免 unordered_map 的遍历顺序影响输出。
+  // 按编号打印，避免 unordered_map 的遍历顺序影响输出
   std::vector<StructId> struct_ids;
   for (const auto &entry : module.structs_)
   {
@@ -49,12 +58,12 @@ void IRPrinter::printIR(const Module &module)
   for (FunctionId function_id : function_ids)
   {
     const Function &function = module.functions_.at(function_id);
-    printFunction(function);
+    printFunction(function, module);
     output_ << '\n';
   }
 }
 
-void IRPrinter::printFunction(const Function &function)
+void IRPrinter::printFunction(const Function &function, const Module &module)
 {
   const bool is_declaration = function.basic_blocks_.empty();
   if (is_declaration)
@@ -67,7 +76,7 @@ void IRPrinter::printFunction(const Function &function)
   }
   printType(function.return_type_id_);
   output_ << ' ';
-  printFunctionName(function.func_id_);
+  printFunctionName(function.func_id_, &module);
   output_ << '(';
   for (std::size_t i = 0; i < function.arg_values_.size(); i++)
   {
@@ -96,7 +105,7 @@ void IRPrinter::printFunction(const Function &function)
     for (const Instruction &instruction : block.instructions_)
     {
       output_ << "  ";
-      printInstruction(instruction);
+      printInstruction(instruction, &module);
     }
   }
   output_ << "}\n";
@@ -134,6 +143,11 @@ void IRPrinter::printOperand(const Operand &operand)
   if (const auto *value = std::get_if<Value>(&operand))
   {
     output_ << "%v" << value->value_id_;
+    return;
+  }
+  if (std::holds_alternative<PtrConst>(operand))
+  {
+    output_ << "null";
     return;
   }
   const auto &constant = std::get<IntegerConst>(operand);
@@ -225,7 +239,7 @@ static const char *getCastName(CastOp op)
   }
 }
 
-void IRPrinter::printInstruction(const Instruction &instruction)
+void IRPrinter::printInstruction(const Instruction &instruction, const Module *module)
 {
   if (const auto *inst = std::get_if<PhiInst>(&instruction))
   {
@@ -320,7 +334,7 @@ void IRPrinter::printInstruction(const Instruction &instruction)
     output_ << "call ";
     printType(inst->return_type_id_);
     output_ << ' ';
-    printFunctionName(inst->func_id_);
+    printFunctionName(inst->func_id_, module);
     output_ << '(';
     for (std::size_t i = 0; i < inst->arg_operands_.size(); i++)
     {

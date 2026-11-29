@@ -25,13 +25,22 @@ struct IntegerConst
   IRTypeId type_id_;
 };
 
-using Operand = std::variant<Value, IntegerConst>;
+struct PtrConst
+{
+  IRTypeId type_id_;
+};
+
+using Operand = std::variant<Value, IntegerConst, PtrConst>;
 
 inline IRTypeId getOperandTypeId(const Operand &operand)
 {
   if (const auto *value = std::get_if<Value>(&operand))
   {
     return value->type_id_;
+  }
+  if (const auto *pointer = std::get_if<PtrConst>(&operand))
+  {
+    return pointer->type_id_;
   }
   return std::get<IntegerConst>(operand).type_id_;
 }
@@ -166,8 +175,10 @@ struct PhiInst
   std::vector<PhiIncoming> incomings_;
 };
 
-using Instruction = std::variant<AllocaInst, LoadInst, StoreInst, BinaryInst, CompareInst, CastInst, GetElementPtrInst,
-                                 CallInst, JumpInst, BranchInst, ReturnInst, PhiInst>;
+using Instruction =
+    std::variant<AllocaInst, LoadInst, StoreInst, BinaryInst, CompareInst,
+                 CastInst, GetElementPtrInst, CallInst, JumpInst, BranchInst,
+                 ReturnInst, PhiInst>;
 
 struct BasicBlock
 {
@@ -209,6 +220,8 @@ public:
   IRTypeTable ir_type_table_;
   std::unordered_map<StructId, Struct> structs_;
   std::unordered_map<FunctionId, Function> functions_;
+  std::unordered_map<FunctionId, std::string> selected_function_id_to_names_;
+  std::unordered_map<std::string, FunctionId> selected_function_name_to_function_id_;
 
 private:
   int next_value_id_ = 0;

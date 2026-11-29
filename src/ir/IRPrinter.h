@@ -14,11 +14,11 @@ public:
   void printIR(const Module &module);
   void printType(IRTypeId type_id);
   void printOperand(const Operand &operand);
-  void printInstruction(const Instruction &instruction);
+  void printInstruction(const Instruction &instruction, const Module *module = nullptr);
 
 private:
-  void printFunction(const Function &function);
-  void printFunctionName(FunctionId func_id);
+  void printFunction(const Function &function, const Module &module);
+  void printFunctionName(FunctionId func_id, const Module *module);
 
   IRTypeTable &ir_type_table_;
   std::ostream &output_;

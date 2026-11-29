@@ -8,9 +8,12 @@ namespace ir
 
 Module IRGenerator::generateIR(semantic::SemanticContext &semantic_ctx)
 {
+  // 先登记所有结构体类型
+  next_internal_struct_id_ = semantic_ctx.structs_.size();
   registerStruct(semantic_ctx);
   fillStructField(semantic_ctx);
   fillFunctionDef(semantic_ctx);
+  registerExternalFunctions(semantic_ctx);
   generateFunctionBody(semantic_ctx);
   return module_;
 }
@@ -54,15 +57,64 @@ IRTypeId IRGenerator::lowerType(semantic::TypeId semantic_type_id,
     ir_type_id = module_.ir_type_table_.getOrCreateArrayType(
         element_type_id, static_cast<std::size_t>(array_type->length_));
   }
-  else if (const auto *vec_type =
-               dynamic_cast<const semantic::VecSemType *>(&semantic_type))
+  else if (dynamic_cast<const semantic::VecSemType *>(&semantic_type))
   {
-    IRTypeId element_type_id =
-        lowerType(vec_type->element_type_id_, semantic_ctx);
-    ir_type_id = module_.ir_type_table_.getOrCreateVecType(element_type_id);
+    auto ptr_type_id = module_.ir_type_table_.getOrCreatePointerType();
+    auto int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    StructId struct_id = next_internal_struct_id_;
+    next_internal_struct_id_++;
+    Struct vec_struct;
+    vec_struct.struct_id_ = struct_id;
+    vec_struct.types_ = {ptr_type_id, int32_type_id, int32_type_id};
+    module_.structs_.emplace(struct_id, vec_struct);
+    ir_type_id = module_.ir_type_table_.createStructType(struct_id);
   }
   semantic_type_id_to_ir_type_id_.emplace(semantic_type_id, ir_type_id);
   return ir_type_id;
+}
+
+void IRGenerator::registerExternalFunctions(
+    semantic::SemanticContext &semantic_ctx)
+{
+  next_runtime_func_id = semantic_ctx.functions_.size();
+  IRTypeId ptr_type_id = module_.ir_type_table_.getOrCreatePointerType();
+  IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+  // vec_push
+  Function rx_vec_push{
+      .func_id_ = next_runtime_func_id,
+      .return_type_id_ = module_.ir_type_table_.getOrCreateVoidType(),
+      .arg_values_ = {newValue(ptr_type_id), newValue(ptr_type_id),
+                      newValue(int32_type_id), newValue(int32_type_id),
+                      newValue(int32_type_id)}};
+  next_runtime_func_id++;
+  module_.functions_.emplace(rx_vec_push.func_id_, rx_vec_push);
+  module_.selected_function_id_to_names_.emplace(rx_vec_push.func_id_,
+                                                 "rx_vec_push");
+  module_.selected_function_name_to_function_id_.emplace("rx_vec_push",
+                                                         rx_vec_push.func_id_);
+  // vec_remove
+  Function rx_vec_remove{
+      .func_id_ = next_runtime_func_id,
+      .return_type_id_ = module_.ir_type_table_.getOrCreateVoidType(),
+      .arg_values_ = {newValue(ptr_type_id), newValue(int32_type_id),
+                      newValue(ptr_type_id), newValue(int32_type_id)}};
+  next_runtime_func_id++;
+  module_.functions_.emplace(rx_vec_remove.func_id_, rx_vec_remove);
+  module_.selected_function_id_to_names_.emplace(rx_vec_remove.func_id_,
+                                                 "rx_vec_remove");
+  module_.selected_function_name_to_function_id_.emplace(
+      "rx_vec_remove", rx_vec_remove.func_id_);
+  // __rx_alloc
+  Function rx_alloc{
+      .func_id_ = next_runtime_func_id,
+      .return_type_id_ = ptr_type_id,
+      .arg_values_ = {newValue(int32_type_id), newValue(int32_type_id)}};
+  next_runtime_func_id++;
+  module_.functions_.emplace(rx_alloc.func_id_, rx_alloc);
+  module_.selected_function_id_to_names_.emplace(rx_alloc.func_id_,
+                                                 "__rx_alloc");
+  module_.selected_function_name_to_function_id_.emplace("__rx_alloc",
+                                                         rx_alloc.func_id_);
 }
 
 void IRGenerator::registerStruct(semantic::SemanticContext &semantic_ctx)
@@ -90,6 +142,7 @@ void IRGenerator::fillStructField(semantic::SemanticContext &semantic_ctx)
       IRTypeId ir_field_type_id = lowerType(field_info.type_id_, semantic_ctx);
       ir_struct.types_.push_back(ir_field_type_id);
     }
+    // 加入module
     module_.structs_.emplace(struct_id, ir_struct);
   }
 }
@@ -126,6 +179,13 @@ void IRGenerator::fillFunctionDef(semantic::SemanticContext &semantic_ctx)
       ir_function.arg_values_.push_back(newValue(ir_arg_type_id));
     }
     module_.functions_.emplace(function_id, ir_function);
+    if (func_info.is_builtin_)
+    {
+      module_.selected_function_id_to_names_.emplace(function_id,
+                                                     func_info.name_);
+      module_.selected_function_name_to_function_id_.emplace(func_info.name_,
+                                                             function_id);
+    }
   }
 }
 
@@ -351,6 +411,7 @@ ExprResult IRGenerator::getPlaceAddress(const Expr *expr,
     semantic::TypeId base_type_id =
         semantic_ctx.expr_to_exprinfos_.at(base).type_id_;
     IRTypeId ptr_type_id = module_.ir_type_table_.getOrCreatePointerType();
+    // base_ptr为指向base的地址，base_type_id为地址内的变量类型
     // 第一层地址已由 generateExpr 得到，只更新类型
     if (!expr_info.base_derefs_.empty())
     {
@@ -365,7 +426,7 @@ ExprResult IRGenerator::getPlaceAddress(const Expr *expr,
             base_type_id, expr_info.base_derefs_[i], semantic_ctx);
       }
     }
-    // 最后base_type_id为struct或array类型
+    // 最后 base_type_id 为结构体、数组或 Vec 类型, base_ptr为指向其的指针
     IRTypeId index_type_id =
         module_.ir_type_table_.getOrCreateIntegerType(32); // i32
     std::vector<Operand> indices;
@@ -387,10 +448,20 @@ ExprResult IRGenerator::getPlaceAddress(const Expr *expr,
       {
         return index_result;
       }
-      if (dynamic_cast<const semantic::VecSemType *>(
+      if (const auto *vec_type = dynamic_cast<const semantic::VecSemType *>(
               &semantic_ctx.getType(base_type_id)))
       {
-        throw std::logic_error("Vec element addresses are not implemented");
+        // 先得到 vec 的 data
+        indices.push_back(IntegerConst{.value_ = 0, .type_id_ = index_type_id});
+        IRTypeId vec_type_id = lowerType(base_type_id, semantic_ctx);
+        Value data_addr =
+            emitGetElementPtr(vec_type_id, base_ptr, std::move(indices));
+        Value data_ptr = emitLoad(ptr_type_id, data_addr);
+        IRTypeId element_type_id =
+            lowerType(vec_type->element_type_id_, semantic_ctx);
+        Value element_addr = emitGetElementPtr(element_type_id, data_ptr,
+                                               {index_result.operand_.value()});
+        return ExprResult{.terminated_ = false, .operand_ = element_addr};
       }
       indices.push_back(index_result.operand_.value());
     }
@@ -410,8 +481,9 @@ ExprResult IRGenerator::getPlaceAddress(const Expr *expr,
   return ExprResult{.terminated_ = false, .operand_ = addr};
 }
 
-ExprResult IRGenerator::generateStructExpr(
-    const StructExpr *struct_expr, semantic::SemanticContext &semantic_ctx)
+ExprResult
+IRGenerator::generateStructExpr(const StructExpr *struct_expr,
+                                semantic::SemanticContext &semantic_ctx)
 {
   std::vector<Operand> fields;
   // 字段初始化按源码顺序求值
@@ -435,21 +507,24 @@ ExprResult IRGenerator::generateStructExpr(
     indices.push_back(IntegerConst{.value_ = 0, .type_id_ = index_type_id});
     // 存储位置使用声明字段编号。
     indices.push_back(IntegerConst{.value_ = expr_info.struct_field_ids_[i],
-                                    .type_id_ = index_type_id});
-    Value field_addr = emitGetElementPtr(struct_type_id, struct_addr, std::move(indices));
+                                   .type_id_ = index_type_id});
+    Value field_addr =
+        emitGetElementPtr(struct_type_id, struct_addr, std::move(indices));
     emitStore(fields[i], field_addr);
   }
   return ExprResult{.terminated_ = false,
                     .operand_ = emitLoad(struct_type_id, struct_addr)};
 }
 
-ExprResult IRGenerator::generateArrayExpr(
-    const ArrayExpr *array_expr, semantic::SemanticContext &semantic_ctx)
+ExprResult
+IRGenerator::generateArrayExpr(const ArrayExpr *array_expr,
+                               semantic::SemanticContext &semantic_ctx)
 {
   if (array_expr->is_repeat_)
   {
     // 重复式
-    ExprResult element_result = generateExpr(array_expr->repeat_expr_.get(), semantic_ctx);
+    ExprResult element_result =
+        generateExpr(array_expr->repeat_expr_.get(), semantic_ctx);
     if (element_result.terminated_)
     {
       return element_result;
@@ -462,12 +537,14 @@ ExprResult IRGenerator::generateArrayExpr(
     Value array_addr = emitAlloca(array_type_id);
     IRTypeId index_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
     // store进去
-    for (std::size_t i = 0; i < static_cast<std::size_t>(array_type->length_); i++)
+    for (std::size_t i = 0; i < static_cast<std::size_t>(array_type->length_);
+         i++)
     {
       std::vector<Operand> indices;
       indices.push_back(IntegerConst{.value_ = 0, .type_id_ = index_type_id});
       indices.push_back(IntegerConst{.value_ = i, .type_id_ = index_type_id});
-      Value element_addr = emitGetElementPtr(array_type_id, array_addr, std::move(indices));
+      Value element_addr =
+          emitGetElementPtr(array_type_id, array_addr, std::move(indices));
       emitStore(element, element_addr);
     }
     return ExprResult{.terminated_ = false,
@@ -494,7 +571,8 @@ ExprResult IRGenerator::generateArrayExpr(
     std::vector<Operand> indices;
     indices.push_back(IntegerConst{.value_ = 0, .type_id_ = index_type_id});
     indices.push_back(IntegerConst{.value_ = i, .type_id_ = index_type_id});
-    Value element_addr = emitGetElementPtr(array_type_id, array_addr, std::move(indices));
+    Value element_addr =
+        emitGetElementPtr(array_type_id, array_addr, std::move(indices));
     emitStore(elements[i], element_addr);
   }
   return ExprResult{.terminated_ = false,
@@ -911,15 +989,17 @@ IRGenerator::generateOrderingExpr(const BinaryExpr *binary_expr,
                         emitCompare(compare_op, lhs_operand, rhs_operand)};
 }
 
-ExprResult IRGenerator::generateContinueExpr(
-    const ContinueExpr *continue_expr, semantic::SemanticContext &semantic_ctx)
+ExprResult
+IRGenerator::generateContinueExpr(const ContinueExpr *continue_expr,
+                                  semantic::SemanticContext &semantic_ctx)
 {
   emitJump(loop_stack_.back().continue_block_id_);
   return ExprResult{.terminated_ = true, .operand_ = std::nullopt};
 }
 
-ExprResult IRGenerator::generateBreakExpr(
-    const BreakExpr *break_expr, semantic::SemanticContext &semantic_ctx)
+ExprResult
+IRGenerator::generateBreakExpr(const BreakExpr *break_expr,
+                               semantic::SemanticContext &semantic_ctx)
 {
   ExprResult value_result;
   if (break_expr->value_)
@@ -942,7 +1022,7 @@ ExprResult IRGenerator::generateBreakExpr(
     // 有返回值，且真能break出去
     context.break_incomings_.push_back(
         PhiIncoming{.block_id_ = getCurrentBlock().block_id_,
-                     .operand_ = value_result.operand_.value()});
+                    .operand_ = value_result.operand_.value()});
   }
   // jump到loop_out
   emitJump(context.break_block_id_.value());
@@ -1466,6 +1546,695 @@ IRGenerator::generateUnaryExpr(const UnaryExpr *unary_expr,
   return ExprResult{.terminated_ = false, .operand_ = result};
 }
 
+ExprResult
+IRGenerator::generateCallExpr(const CallExpr *call_expr,
+                              semantic::SemanticContext &semantic_ctx)
+{
+  const auto &expr_info = semantic_ctx.expr_to_exprinfos_.at(call_expr);
+  const auto &call_target = expr_info.call_target_.value();
+  if (call_target.kind_ == semantic::CallTargetKind::Function)
+  {
+    std::vector<Operand> arguments;
+    for (const auto &argument_expr : call_expr->arguments_)
+    {
+      ExprResult argument_result =
+          generateExpr(argument_expr.get(), semantic_ctx);
+      if (argument_result.terminated_)
+      {
+        return argument_result;
+      }
+      arguments.push_back(argument_result.operand_.value());
+    }
+    auto result =
+        emitCall(call_target.function_id_.value(), std::move(arguments));
+    if (result.has_value())
+    {
+      return ExprResult{.terminated_ = false, .operand_ = result.value()};
+    }
+    return ExprResult{.terminated_ = false, .operand_ = std::nullopt};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecNew)
+  {
+    IRTypeId ir_vec_type_id =
+        lowerType(call_target.owner_type_id_.value(), semantic_ctx);
+    Value vec_addr = emitAlloca(ir_vec_type_id);
+    auto int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    std::vector<Operand> indices_0;
+    indices_0.push_back(IntegerConst{0, int32_type_id});
+    indices_0.push_back(IntegerConst{0, int32_type_id});
+    auto value_addr_0 =
+        emitGetElementPtr(ir_vec_type_id, vec_addr, std::move(indices_0));
+    PtrConst null_ptr{.type_id_ =
+                          module_.ir_type_table_.getOrCreatePointerType()};
+    emitStore(null_ptr, value_addr_0);
+    std::vector<Operand> indices_1;
+    indices_1.push_back(IntegerConst{0, int32_type_id});
+    indices_1.push_back(IntegerConst{1, int32_type_id});
+    auto value_addr_1 =
+        emitGetElementPtr(ir_vec_type_id, vec_addr, std::move(indices_1));
+    emitStore(IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+              value_addr_1);
+    std::vector<Operand> indices_2;
+    indices_2.push_back(IntegerConst{0, int32_type_id});
+    indices_2.push_back(IntegerConst{2, int32_type_id});
+    auto value_addr_2 =
+        emitGetElementPtr(ir_vec_type_id, vec_addr, std::move(indices_2));
+    emitStore(IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+              value_addr_2);
+    return ExprResult{.terminated_ = false,
+                      .operand_ = emitLoad(ir_vec_type_id, vec_addr)};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecLen)
+  {
+    ExprResult receiver_result =
+        generateExpr(call_expr->arguments_[0].get(), semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_addr = std::get<Value>(receiver_result.operand_.value());
+    Value len =
+        loadVecLen(vec_addr, call_target.owner_type_id_.value(), semantic_ctx);
+    return ExprResult{.terminated_ = false, .operand_ = len};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecIsEmpty)
+  {
+    ExprResult receiver_result =
+        generateExpr(call_expr->arguments_[0].get(), semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_addr = std::get<Value>(receiver_result.operand_.value());
+    Value len =
+        loadVecLen(vec_addr, call_target.owner_type_id_.value(), semantic_ctx);
+    Value is_empty =
+        emitCompare(CompareOp::Equal, len,
+                    IntegerConst{.value_ = 0, .type_id_ = len.type_id_});
+    return ExprResult{.terminated_ = false, .operand_ = is_empty};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecPush)
+  {
+    ExprResult receiver_result =
+        generateExpr(call_expr->arguments_[0].get(), semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_struct_addr = std::get<Value>(receiver_result.operand_.value());
+    ExprResult element_result =
+        generateExpr(call_expr->arguments_[1].get(), semantic_ctx);
+    if (element_result.terminated_)
+    {
+      return element_result;
+    }
+    emitVecPush(vec_struct_addr, element_result.operand_.value(),
+                call_target.owner_type_id_.value(), semantic_ctx);
+    return ExprResult{.terminated_ = false, .operand_ = std::nullopt};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecRemove)
+  {
+    ExprResult receiver_result =
+        generateExpr(call_expr->arguments_[0].get(), semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_struct_addr = std::get<Value>(receiver_result.operand_.value());
+    auto index_expr = call_expr->arguments_[1].get();
+    auto index_result = generateExpr(index_expr, semantic_ctx);
+    if (index_result.terminated_)
+    {
+      return index_result;
+    }
+    Value removed_value =
+        emitVecRemove(vec_struct_addr, index_result.operand_.value(),
+                      call_target.owner_type_id_.value(), semantic_ctx);
+    return ExprResult{.terminated_ = false, .operand_ = removed_value};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::BoxNew)
+  {
+    ExprResult value =
+        generateExpr(call_expr->arguments_[0].get(), semantic_ctx);
+    if (value.terminated_)
+    {
+      return value;
+    }
+    auto int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    auto value_layout = getTypeLayout(getOperandTypeId(value.operand_.value()));
+    IntegerConst size = {.value_ = value_layout.size_,
+                         .type_id_ = int32_type_id};
+    IntegerConst align = {.value_ = value_layout.align_,
+                          .type_id_ = int32_type_id};
+    FunctionId rx_alloc_func_id =
+        module_.selected_function_name_to_function_id_.at("__rx_alloc");
+    auto value_addr = emitCall(rx_alloc_func_id, {size, align});
+    emitStore(value.operand_.value(), value_addr.value());
+    return ExprResult{.terminated_ = false, .operand_ = value_addr.value()};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::Clone)
+  {
+    ExprResult receiver_result =
+        generateExpr(call_expr->arguments_[0].get(), semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    FunctionId clone_func_id = getOrCreateCloneFunction(
+        call_target.owner_type_id_.value(), semantic_ctx);
+    auto cloned_value =
+        emitCall(clone_func_id, {receiver_result.operand_.value()});
+    return ExprResult{.terminated_ = false, .operand_ = cloned_value.value()};
+  }
+  throw std::logic_error("Builtin call expressions are not implemented");
+}
+
+ExprResult
+IRGenerator::generateMethodCallExpr(const MethodCallExpr *method_call_expr,
+                                    semantic::SemanticContext &semantic_ctx)
+{
+  const auto &expr_info = semantic_ctx.expr_to_exprinfos_.at(method_call_expr);
+  const auto &call_target = expr_info.call_target_.value();
+  if (call_target.kind_ == semantic::CallTargetKind::Function)
+  {
+    ExprResult receiver_result =
+        generateMethodReceiver(method_call_expr, semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    std::vector<Operand> arguments;
+    arguments.push_back(receiver_result.operand_.value());
+    for (const auto &argument_expr : method_call_expr->arguments_)
+    {
+      ExprResult argument_result =
+          generateExpr(argument_expr.get(), semantic_ctx);
+      if (argument_result.terminated_)
+      {
+        return argument_result;
+      }
+      arguments.push_back(argument_result.operand_.value());
+    }
+    auto result =
+        emitCall(call_target.function_id_.value(), std::move(arguments));
+    if (result.has_value())
+    {
+      return ExprResult{.operand_ = result.value()};
+    }
+    return ExprResult{};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecLen)
+  {
+    ExprResult receiver_result =
+        generateMethodReceiver(method_call_expr, semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_struct_addr = std::get<Value>(receiver_result.operand_.value());
+    Value len = loadVecLen(vec_struct_addr, call_target.owner_type_id_.value(),
+                           semantic_ctx);
+    return ExprResult{.terminated_ = false, .operand_ = len};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecIsEmpty)
+  {
+    ExprResult receiver_result =
+        generateMethodReceiver(method_call_expr, semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_struct_addr = std::get<Value>(receiver_result.operand_.value());
+    Value len = loadVecLen(vec_struct_addr, call_target.owner_type_id_.value(),
+                           semantic_ctx);
+    Value is_empty =
+        emitCompare(CompareOp::Equal, len,
+                    IntegerConst{.value_ = 0, .type_id_ = len.type_id_});
+    return ExprResult{.terminated_ = false, .operand_ = is_empty};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecPush)
+  {
+    ExprResult receiver_result =
+        generateMethodReceiver(method_call_expr, semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_struct_addr = std::get<Value>(receiver_result.operand_.value());
+    auto element_expr = method_call_expr->arguments_[0].get();
+    auto element_result = generateExpr(element_expr, semantic_ctx);
+    if (element_result.terminated_)
+    {
+      return element_result;
+    }
+    emitVecPush(vec_struct_addr, element_result.operand_.value(),
+                call_target.owner_type_id_.value(), semantic_ctx);
+    return ExprResult{.terminated_ = false, .operand_ = std::nullopt};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::VecRemove)
+  {
+    ExprResult receiver_result =
+        generateMethodReceiver(method_call_expr, semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    Value vec_struct_addr = std::get<Value>(receiver_result.operand_.value());
+    auto index_expr = method_call_expr->arguments_[0].get();
+    auto index_result = generateExpr(index_expr, semantic_ctx);
+    if (index_result.terminated_)
+    {
+      return index_result;
+    }
+    Value removed_value =
+        emitVecRemove(vec_struct_addr, index_result.operand_.value(),
+                      call_target.owner_type_id_.value(), semantic_ctx);
+    return ExprResult{.terminated_ = false, .operand_ = removed_value};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::ArrayLen)
+  {
+    ExprResult receiver_result =
+        generateMethodReceiver(method_call_expr, semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    const auto &array_type = static_cast<const semantic::ArraySemType &>(
+        semantic_ctx.getType(call_target.owner_type_id_.value()));
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    return ExprResult{
+        .terminated_ = false,
+        .operand_ = IntegerConst{
+            .value_ = static_cast<std::uint64_t>(array_type.length_),
+            .type_id_ = int32_type_id}};
+  }
+  else if (call_target.kind_ == semantic::CallTargetKind::Clone)
+  {
+    ExprResult receiver_result =
+        generateMethodReceiver(method_call_expr, semantic_ctx);
+    if (receiver_result.terminated_)
+    {
+      return receiver_result;
+    }
+    FunctionId clone_func_id = getOrCreateCloneFunction(
+        call_target.owner_type_id_.value(), semantic_ctx);
+    auto cloned_value =
+        emitCall(clone_func_id, {receiver_result.operand_.value()});
+    return ExprResult{.terminated_ = false, .operand_ = cloned_value.value()};
+  }
+  throw std::logic_error("Builtin method call expressions are not implemented");
+}
+
+ExprResult
+IRGenerator::generateMethodReceiver(const MethodCallExpr *method_call_expr,
+                                    semantic::SemanticContext &semantic_ctx)
+{
+  const Expr *base = method_call_expr->base_.get();
+  const auto &expr_info = semantic_ctx.expr_to_exprinfos_.at(method_call_expr);
+  bool direct = expr_info.receiver_adjustment_.value() ==
+                semantic::ReceiverAdjustmentKind::Direct;
+  // 无需解引用
+  if (expr_info.base_derefs_.empty())
+  {
+    if (direct)
+    {
+      return generateExpr(base, semantic_ctx);
+    }
+    return getPlaceAddress(base, semantic_ctx);
+  }
+  // 需要解引用
+  ExprResult base_result = generateExpr(base, semantic_ctx);
+  if (base_result.terminated_)
+  {
+    return base_result;
+  }
+  Value receiver_addr = std::get<Value>(base_result.operand_.value());
+  IRTypeId ptr_type_id = module_.ir_type_table_.getOrCreatePointerType();
+  // 基表达式的指针值已经是第一层解引用得到的地址
+  for (std::size_t i = 1; i < expr_info.base_derefs_.size(); i++)
+  {
+    receiver_addr = emitLoad(ptr_type_id, receiver_addr);
+  }
+  // 如果最后需要调整为引用，直接少解引用一次
+  if (!direct)
+  {
+    return ExprResult{.operand_ = receiver_addr};
+  }
+  // 最后需要传实例，则需最后一次load，需要调用者的type_id
+  // 获取调用者的type_id
+  semantic::TypeId receiver_type_id =
+      semantic_ctx.expr_to_exprinfos_.at(base).type_id_;
+  for (semantic::DerefKind deref_kind : expr_info.base_derefs_)
+  {
+    receiver_type_id =
+        getDereferencedTypeId(receiver_type_id, deref_kind, semantic_ctx);
+  }
+  IRTypeId ir_receiver_type_id = lowerType(receiver_type_id, semantic_ctx);
+  return ExprResult{.operand_ = emitLoad(ir_receiver_type_id, receiver_addr)};
+}
+
+IRGenerator::TypeLayout IRGenerator::getTypeLayout(IRTypeId ir_type_id)
+{
+  auto it = ir_type_id_to_type_layout_.find(ir_type_id);
+  if (it != ir_type_id_to_type_layout_.end())
+  {
+    return it->second;
+  }
+  IRGenerator::TypeLayout type_layout;
+  IRType ir_type = module_.ir_type_table_.getType(ir_type_id);
+  if (auto ir_struct_type = std::get_if<StructIRType>(&ir_type))
+  {
+    StructId struct_id = ir_struct_type->struct_id_;
+    std::vector<IRTypeId> struct_field_type_id_;
+    struct_field_type_id_ = module_.structs_.find(struct_id)->second.types_;
+    for (auto field_ir_type_id : struct_field_type_id_)
+    {
+      auto field_type_layout = getTypeLayout(field_ir_type_id);
+      type_layout.size_ = (type_layout.size_ + field_type_layout.align_ - 1) /
+                          field_type_layout.align_ * field_type_layout.align_;
+      type_layout.size_ += field_type_layout.size_;
+      type_layout.align_ =
+          std::max(type_layout.align_, field_type_layout.align_);
+    }
+    type_layout.size_ = (type_layout.size_ + type_layout.align_ - 1) /
+                        type_layout.align_ * type_layout.align_;
+  }
+  else if (auto ir_array_type = std::get_if<ArrayIRType>(&ir_type))
+  {
+    auto element_type_id = ir_array_type->element_type_id_;
+    auto element_type_layout = getTypeLayout(element_type_id);
+    type_layout.align_ = element_type_layout.align_;
+    type_layout.size_ = element_type_layout.size_ * ir_array_type->length_;
+  }
+  else if (auto ir_void_type = std::get_if<VoidIRType>(&ir_type))
+  {
+    type_layout.align_ = 1;
+    type_layout.size_ = 0;
+  }
+  else if (auto ir_int_type = std::get_if<IntegerIRType>(&ir_type))
+  {
+    type_layout.align_ = (ir_int_type->bit_width_ + 7) / 8;
+    type_layout.size_ = (ir_int_type->bit_width_ + 7) / 8;
+  }
+  else // pointer type
+  {
+    type_layout.align_ = 4;
+    type_layout.size_ = 4;
+  }
+  ir_type_id_to_type_layout_.emplace(ir_type_id, type_layout);
+  return type_layout;
+}
+
+Value IRGenerator::loadVecLen(Value vec_addr, semantic::TypeId vec_type_id,
+                              semantic::SemanticContext &semantic_ctx)
+{
+  IRTypeId ir_vec_type_id = lowerType(vec_type_id, semantic_ctx);
+  IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+  Value len_addr =
+      emitGetElementPtr(ir_vec_type_id, vec_addr,
+                        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+                         IntegerConst{.value_ = 1, .type_id_ = int32_type_id}});
+  return emitLoad(int32_type_id, len_addr);
+}
+
+Value IRGenerator::loadVecCapacity(Value vec_addr, semantic::TypeId vec_type_id,
+                                   semantic::SemanticContext &semantic_ctx)
+{
+  IRTypeId ir_vec_type_id = lowerType(vec_type_id, semantic_ctx);
+  IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+  Value len_addr =
+      emitGetElementPtr(ir_vec_type_id, vec_addr,
+                        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+                         IntegerConst{.value_ = 2, .type_id_ = int32_type_id}});
+  return emitLoad(int32_type_id, len_addr);
+}
+
+void IRGenerator::emitVecPush(Value vec_addr, Operand element_operand,
+                              semantic::TypeId vec_type_id,
+                              semantic::SemanticContext &semantic_ctx)
+{
+  // 算stride, align
+  IRTypeId element_ir_type_id = getOperandTypeId(element_operand);
+  TypeLayout element_type_layout = getTypeLayout(element_ir_type_id);
+  IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+  IntegerConst stride{.value_ = element_type_layout.size_,
+                      .type_id_ = int32_type_id};
+  IntegerConst align{.value_ = element_type_layout.align_,
+                     .type_id_ = int32_type_id};
+  // 算new_capacity
+  Value vec_capacity = loadVecCapacity(vec_addr, vec_type_id, semantic_ctx);
+  Value doubled_capacity = emitBinary(
+      BinaryOp::Mul, IntegerConst{.value_ = 2, .type_id_ = int32_type_id},
+      vec_capacity);
+  Value new_capacity =
+      emitBinary(BinaryOp::Add, doubled_capacity,
+                 IntegerConst{.value_ = 1, .type_id_ = int32_type_id});
+  // 给element分配空间
+  Value element_addr = emitAlloca(element_ir_type_id);
+  emitStore(element_operand, element_addr);
+  FunctionId push_id =
+      module_.selected_function_name_to_function_id_.at("rx_vec_push");
+  emitCall(push_id, {vec_addr, element_addr, stride, align, new_capacity});
+}
+
+Value IRGenerator::emitVecRemove(Value vec_addr, Operand index_operand,
+                                 semantic::TypeId vec_type_id,
+                                 semantic::SemanticContext &semantic_ctx)
+{
+  const auto &vec_type = static_cast<const semantic::VecSemType &>(
+      semantic_ctx.getType(vec_type_id));
+  IRTypeId element_ir_type_id =
+      lowerType(vec_type.element_type_id_, semantic_ctx);
+  TypeLayout element_type_layout = getTypeLayout(element_ir_type_id);
+  IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+  IntegerConst stride{.value_ = element_type_layout.size_,
+                      .type_id_ = int32_type_id};
+  Value result_addr = emitAlloca(element_ir_type_id);
+  FunctionId remove_id =
+      module_.selected_function_name_to_function_id_.at("rx_vec_remove");
+  emitCall(remove_id, {vec_addr, index_operand, result_addr, stride});
+  return emitLoad(element_ir_type_id, result_addr);
+}
+
+FunctionId
+IRGenerator::getOrCreateCloneFunction(semantic::TypeId type_id,
+                                      semantic::SemanticContext &semantic_ctx)
+{
+  if (dynamic_cast<const semantic::IntegerSemType *>(
+          &semantic_ctx.getType(type_id)))
+  {
+    // 所有整数类型共用同一个克隆函数
+    type_id = semantic_ctx.getBuiltinTypeId("i32").value();
+  }
+  auto it = clone_func_ids_.find(type_id);
+  if (it != clone_func_ids_.end())
+  {
+    return it->second;
+  }
+  // 登记声明
+  FunctionId clone_func_id = next_runtime_func_id;
+  next_runtime_func_id++;
+  IRTypeId ptr_type_id = module_.ir_type_table_.getOrCreatePointerType();
+  IRTypeId target_ir_type_id = lowerType(type_id, semantic_ctx);
+  Value src_ptr = newValue(ptr_type_id);
+  Function clone_func{.func_id_ = clone_func_id,
+                      .return_type_id_ = target_ir_type_id,
+                      .arg_values_ = {src_ptr}};
+  module_.functions_.emplace(clone_func_id, clone_func);
+  clone_func_ids_.emplace(type_id, clone_func_id);
+  // 保存当前光标
+  auto saved_func_id = current_function_id_;
+  auto saved_block_id = current_block_id_;
+  auto saved_block_index = current_block_index_;
+  // 切换到clone函数
+  current_function_id_ = clone_func_id;
+  BlockId entry_block_id = newBlock();
+  setInsertPoint(entry_block_id);
+  // 按语义类型分发生成克隆函数体（各分支只调用 emitReturn，不要提前 return）
+  const semantic::SemType &sem_type = semantic_ctx.getType(type_id);
+  if (dynamic_cast<const semantic::IntegerSemType *>(&sem_type) ||
+      dynamic_cast<const semantic::BoolSemType *>(&sem_type) ||
+      dynamic_cast<const semantic::ReferenceSemType *>(&sem_type))
+  {
+    Value cloned_value = emitLoad(target_ir_type_id, src_ptr);
+    emitReturn(cloned_value);
+  }
+  else if (const auto *struct_type =
+               dynamic_cast<const semantic::StructSemType *>(&sem_type))
+  {
+    Value new_struct_ptr = emitAlloca(target_ir_type_id);
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    const auto &members =
+        semantic_ctx.structs_[struct_type->struct_id_].members_;
+    for (std::size_t i = 0; i < members.size(); i++)
+    {
+      Value src_field_ptr = emitGetElementPtr(
+          target_ir_type_id, src_ptr,
+          {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+           IntegerConst{.value_ = i, .type_id_ = int32_type_id}});
+      FunctionId field_clone_id =
+          getOrCreateCloneFunction(members[i].type_id_, semantic_ctx);
+      Value cloned_field = emitCall(field_clone_id, {src_field_ptr}).value();
+      Value new_struct_field_ptr = emitGetElementPtr(
+          target_ir_type_id, new_struct_ptr,
+          {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+           IntegerConst{.value_ = i, .type_id_ = int32_type_id}});
+      emitStore(cloned_field, new_struct_field_ptr);
+    }
+    emitReturn(emitLoad(target_ir_type_id, new_struct_ptr));
+  }
+  else if (const auto *box_type =
+               dynamic_cast<const semantic::BoxSemType *>(&sem_type))
+  {
+    // 分配新的堆上空间
+    IRTypeId elem_ir_type_id =
+        lowerType(box_type->element_type_id_, semantic_ctx);
+    TypeLayout elem_layout = getTypeLayout(elem_ir_type_id);
+    Value old_elem_ptr = emitLoad(ptr_type_id, src_ptr);
+    FunctionId rx_alloc_func_id =
+        module_.selected_function_name_to_function_id_.at("__rx_alloc");
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    IntegerConst size{.value_ = elem_layout.size_, .type_id_ = int32_type_id};
+    IntegerConst align{.value_ = elem_layout.align_, .type_id_ = int32_type_id};
+    Value new_elem_ptr = emitCall(rx_alloc_func_id, {size, align}).value();
+    // 调用T的clone函数
+    FunctionId elem_clone_func_id =
+        getOrCreateCloneFunction(box_type->element_type_id_, semantic_ctx);
+    Value cloned_elem = emitCall(elem_clone_func_id, {old_elem_ptr}).value();
+    emitStore(cloned_elem, new_elem_ptr);
+    emitReturn(new_elem_ptr);
+  }
+  else if (const auto *array_type =
+               dynamic_cast<const semantic::ArraySemType *>(&sem_type))
+  {
+    Value new_array_ptr = emitAlloca(target_ir_type_id);
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    Value index_ptr = emitAlloca(int32_type_id);
+    emitStore(IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index_ptr);
+    FunctionId elem_clone_func_id =
+        getOrCreateCloneFunction(array_type->element_type_id_, semantic_ctx);
+    BlockId cond_block_id = newBlock();
+    BlockId body_block_id = newBlock();
+    BlockId done_block_id = newBlock();
+    emitJump(cond_block_id);
+    // 条件块
+    setInsertPoint(cond_block_id);
+    Value index = emitLoad(int32_type_id, index_ptr);
+    Value cond = emitCompare(
+        CompareOp::UnsignedLess, index,
+        IntegerConst{.value_ = static_cast<std::uint64_t>(array_type->length_),
+                     .type_id_ = int32_type_id});
+    emitBranch(cond, body_block_id, done_block_id);
+    // body块
+    setInsertPoint(body_block_id);
+    Value src_elem_ptr = emitGetElementPtr(
+        target_ir_type_id, src_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index});
+    Value cloned_elem = emitCall(elem_clone_func_id, {src_elem_ptr}).value();
+    Value dst_elem_ptr = emitGetElementPtr(
+        target_ir_type_id, new_array_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index});
+    emitStore(cloned_elem, dst_elem_ptr);
+    Value next_index =
+        emitBinary(BinaryOp::Add, index,
+                   IntegerConst{.value_ = 1, .type_id_ = int32_type_id});
+    emitStore(next_index, index_ptr);
+    emitJump(cond_block_id);
+    // out块
+    setInsertPoint(done_block_id);
+    emitReturn(emitLoad(target_ir_type_id, new_array_ptr));
+  }
+  else if (const auto *vec_type =
+               dynamic_cast<const semantic::VecSemType *>(&sem_type))
+  {
+    IRTypeId int32_type_id = module_.ir_type_table_.getOrCreateIntegerType(32);
+    Value new_vec_ptr = emitAlloca(target_ir_type_id);
+    Value src_data_field = emitGetElementPtr(
+        target_ir_type_id, src_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+         IntegerConst{.value_ = 0, .type_id_ = int32_type_id}});
+    Value src_data = emitLoad(ptr_type_id, src_data_field);
+    Value len = loadVecLen(src_ptr, type_id, semantic_ctx);
+    // 新Vec的len和cap均设为len
+    Value new_len_field = emitGetElementPtr(
+        target_ir_type_id, new_vec_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+         IntegerConst{.value_ = 1, .type_id_ = int32_type_id}});
+    emitStore(len, new_len_field);
+    Value new_cap_field = emitGetElementPtr(
+        target_ir_type_id, new_vec_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+         IntegerConst{.value_ = 2, .type_id_ = int32_type_id}});
+    emitStore(len, new_cap_field);
+    Value is_empty = emitCompare(
+        CompareOp::Equal, len,
+        IntegerConst{.value_ = 0, .type_id_ = int32_type_id});
+    BlockId empty_ret_block_id = newBlock();
+    BlockId non_empty_block_id = newBlock();
+    BlockId cond_block_id = newBlock();
+    BlockId body_block_id = newBlock();
+    BlockId out_block_id = newBlock();
+    emitBranch(is_empty, empty_ret_block_id, non_empty_block_id);
+    // 空 Vec: {null, 0, 0}
+    setInsertPoint(empty_ret_block_id);
+    Value empty_data_field = emitGetElementPtr(
+        target_ir_type_id, new_vec_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+         IntegerConst{.value_ = 0, .type_id_ = int32_type_id}});
+    emitStore(PtrConst{.type_id_ = ptr_type_id}, empty_data_field);
+    emitReturn(emitLoad(target_ir_type_id, new_vec_ptr));
+    // non_empty：一次性分配 len * stride 字节的新堆缓冲区，并初始化index
+    setInsertPoint(non_empty_block_id);
+    IRTypeId elem_ir_type_id =
+        lowerType(vec_type->element_type_id_, semantic_ctx);
+    TypeLayout elem_layout = getTypeLayout(elem_ir_type_id);
+    Value total_bytes = emitBinary(
+        BinaryOp::Mul, len,
+        IntegerConst{.value_ = elem_layout.size_, .type_id_ = int32_type_id});
+    FunctionId rx_alloc_func_id =
+        module_.selected_function_name_to_function_id_.at("__rx_alloc");
+    Value new_data = emitCall(
+        rx_alloc_func_id,
+        {total_bytes,
+         IntegerConst{.value_ = elem_layout.align_, .type_id_ = int32_type_id}})
+        .value();
+    Value new_data_field = emitGetElementPtr(
+        target_ir_type_id, new_vec_ptr,
+        {IntegerConst{.value_ = 0, .type_id_ = int32_type_id},
+         IntegerConst{.value_ = 0, .type_id_ = int32_type_id}});
+    emitStore(new_data, new_data_field);
+    Value index_ptr = emitAlloca(int32_type_id);
+    emitStore(IntegerConst{.value_ = 0, .type_id_ = int32_type_id}, index_ptr);
+    FunctionId elem_clone_func_id =
+        getOrCreateCloneFunction(vec_type->element_type_id_, semantic_ctx);
+    emitJump(cond_block_id);
+    // while cond：index < len
+    setInsertPoint(cond_block_id);
+    Value index = emitLoad(int32_type_id, index_ptr);
+    Value cond = emitCompare(CompareOp::UnsignedLess, index, len);
+    emitBranch(cond, body_block_id, out_block_id);
+    // body块：clone第 index 个元素并写入 new_data[index]
+    setInsertPoint(body_block_id);
+    Value src_elem_ptr = emitGetElementPtr(elem_ir_type_id, src_data, {index});
+    Value cloned_elem = emitCall(elem_clone_func_id, {src_elem_ptr}).value();
+    Value dst_elem_ptr = emitGetElementPtr(elem_ir_type_id, new_data, {index});
+    emitStore(cloned_elem, dst_elem_ptr);
+    Value next_index = emitBinary(
+        BinaryOp::Add, index,
+        IntegerConst{.value_ = 1, .type_id_ = int32_type_id});
+    emitStore(next_index, index_ptr);
+    emitJump(cond_block_id);
+    // out块：load 出新 Vec 并返回
+    setInsertPoint(out_block_id);
+    emitReturn(emitLoad(target_ir_type_id, new_vec_ptr));
+  }
+  // 恢复外层光标
+  current_function_id_ = saved_func_id;
+  current_block_id_ = saved_block_id;
+  current_block_index_ = saved_block_index;
+  return clone_func_id;
+}
+
 Operand IRGenerator::generateEquality(semantic::TypeId type_id,
                                       Operand lhs_operand, Operand rhs_operand,
                                       semantic::SemanticContext &semantic_ctx)
@@ -1556,10 +2325,10 @@ IRGenerator::generateBlockExpr(const BlockExpr *block_expr,
 
 void IRGenerator::generateFunctionBody(semantic::SemanticContext &semantic_ctx)
 {
-  for (auto &it : module_.functions_)
+  for (FunctionId now_function_id = 0;
+       now_function_id < semantic_ctx.functions_.size(); now_function_id++)
   {
-    auto now_function_id = it.first;
-    auto &now_function = it.second;
+    auto &now_function = module_.functions_.find(now_function_id)->second;
     const auto &func_info = semantic_ctx.functions_[now_function_id];
     if (func_info.is_builtin_) // 跳过内置函数
     {
@@ -1658,6 +2427,23 @@ Value IRGenerator::emitCast(CastOp op, Operand operand, IRTypeId to_type_id)
                 .from_type_id_ = getOperandTypeId(operand),
                 .from_operand_ = operand,
                 .to_type_id_ = to_type_id});
+  return result;
+}
+
+std::optional<Value> IRGenerator::emitCall(FunctionId func_id,
+                                           std::vector<Operand> arguments)
+{
+  IRTypeId return_type_id = module_.functions_.at(func_id).return_type_id_;
+  IRType return_type = module_.ir_type_table_.getType(return_type_id);
+  std::optional<Value> result = std::nullopt;
+  if (!std::holds_alternative<VoidIRType>(return_type))
+  {
+    result = newValue(return_type_id);
+  }
+  emit(CallInst{.return_value_ = result,
+                .return_type_id_ = return_type_id,
+                .func_id_ = func_id,
+                .arg_operands_ = std::move(arguments)});
   return result;
 }
 

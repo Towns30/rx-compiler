@@ -35,12 +35,6 @@ struct StructIRType
   StructId struct_id_;
 };
 
-struct VecIRType
-{
-  // 实现为结构体{ptr, i32, i32}
-  IRTypeId element_type_id_;
-};
-
-using IRType = std::variant<VoidIRType, IntegerIRType, PointerIRType, ArrayIRType, StructIRType, VecIRType>;
+using IRType = std::variant<VoidIRType, IntegerIRType, PointerIRType, ArrayIRType, StructIRType>;
 
 } // namespace ir
