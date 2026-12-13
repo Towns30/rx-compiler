@@ -27,12 +27,6 @@ private:
     std::vector<PhiIncoming> break_incomings_;
   };
 
-  struct TypeLayout
-  {
-    std::size_t size_ = 0;
-    std::size_t align_ = 1;
-  };
-
   // 约定若终止operand为空
   ExprResult generateExpr(const Expr *expr,
                           semantic::SemanticContext &semantic_ctx);
@@ -155,7 +149,6 @@ private:
   const Crate *crate_;
   StructId next_internal_struct_id_ = 0;
   FunctionId next_runtime_func_id = 0;
-  std::unordered_map<IRTypeId, TypeLayout> ir_type_id_to_type_layout_;
   std::unordered_map<semantic::TypeId, IRTypeId>
       semantic_type_id_to_ir_type_id_;
   std::unordered_map<semantic::TypeId, FunctionId> clone_func_ids_;

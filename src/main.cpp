@@ -2,9 +2,11 @@
 
 #include <fstream>
 #include <iostream>
+#include <string>
 
 #include "RxLexer.h"
 #include "RxParser.h"
+#include "codegen/CodeGenerator.h"
 #include "frontend/AstBuilder.h"
 #include "ir/IRGenerator.h"
 #include "semantic/SemanticAnalyzer.h"
@@ -37,10 +39,59 @@ void printTree(antlr4::tree::ParseTree *node, const rx::RxParser &parser,
 
 int main(int argc, char *argv[])
 {
-  std::ifstream source(argv[1]);
+  enum class EmitMode
+  {
+    None,
+    IR,
+    Asm
+  };
+
+  EmitMode mode = EmitMode::None;
+  std::string source_path;
+  std::string output_path;
+
+  if (argc == 2)
+  {
+    mode = EmitMode::None;
+    source_path = argv[1];
+  }
+  else if (argc == 3)
+  {
+    source_path = argv[1];
+    output_path = argv[2];
+    mode = output_path.ends_with(".s") ? EmitMode::Asm : EmitMode::IR;
+  }
+  else if (argc == 4)
+  {
+    std::string flag = argv[1];
+    if (flag == "--emit-ir")
+    {
+      mode = EmitMode::IR;
+    }
+    else if (flag == "--emit-asm")
+    {
+      mode = EmitMode::Asm;
+    }
+    else
+    {
+      std::cerr << "Usage: " << argv[0]
+                << " [--emit-ir|--emit-asm] <source> [output]\n";
+      return 2;
+    }
+    source_path = argv[2];
+    output_path = argv[3];
+  }
+  else
+  {
+    std::cerr << "Usage: " << argv[0]
+              << " [--emit-ir|--emit-asm] <source> [output]\n";
+    return 2;
+  }
+
+  std::ifstream source(source_path);
   if (!source)
   {
-    std::cerr << "Cannot open file: " << argv[1] << '\n';
+    std::cerr << "Cannot open file: " << source_path << '\n';
     return 2;
   }
   antlr4::ANTLRInputStream input(source);
@@ -62,10 +113,27 @@ int main(int argc, char *argv[])
   {
     return 1;
   }
+  if (mode == EmitMode::None)
+  {
+    return 0;
+  }
   ir::IRGenerator ir_generator(ast_tree.get());
   ir::Module module = ir_generator.generateIR(semantic_context);
-  std::ofstream output(argv[2]);
-  ir::IRPrinter ir_printer(module.ir_type_table_, output);
-  ir_printer.printIR(module);
+  std::ofstream output(output_path);
+  if (!output)
+  {
+    std::cerr << "Cannot open output file: " << output_path << '\n';
+    return 2;
+  }
+  if (mode == EmitMode::IR)
+  {
+    ir::IRPrinter ir_printer(module.ir_type_table_, output);
+    ir_printer.printIR(module);
+  }
+  else
+  {
+    codegen::CodeGenerator code_generator;
+    code_generator.generateAsm(module, output);
+  }
   return 0;
 }

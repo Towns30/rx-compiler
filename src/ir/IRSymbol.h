@@ -200,6 +200,13 @@ struct Struct
   std::vector<IRTypeId> types_;
 };
 
+struct TypeLayout
+{
+  std::size_t size_ = 0;
+  std::size_t align_ = 1;
+  std::vector<std::size_t> field_offsets_;
+};
+
 class Module
 {
 public:
@@ -217,6 +224,8 @@ public:
     return block_id;
   }
 
+  TypeLayout getTypeLayout(IRTypeId ir_type_id);
+
   IRTypeTable ir_type_table_;
   std::unordered_map<StructId, Struct> structs_;
   std::unordered_map<FunctionId, Function> functions_;
@@ -226,6 +235,7 @@ public:
 private:
   int next_value_id_ = 0;
   BlockId next_block_id_ = 0;
+  std::unordered_map<IRTypeId, TypeLayout> ir_type_id_to_type_layout_;
 };
 
 struct ExprResult

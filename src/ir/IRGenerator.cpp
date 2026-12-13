@@ -1917,56 +1917,9 @@ IRGenerator::generateMethodReceiver(const MethodCallExpr *method_call_expr,
   return ExprResult{.operand_ = emitLoad(ir_receiver_type_id, receiver_addr)};
 }
 
-IRGenerator::TypeLayout IRGenerator::getTypeLayout(IRTypeId ir_type_id)
+TypeLayout IRGenerator::getTypeLayout(IRTypeId ir_type_id)
 {
-  auto it = ir_type_id_to_type_layout_.find(ir_type_id);
-  if (it != ir_type_id_to_type_layout_.end())
-  {
-    return it->second;
-  }
-  IRGenerator::TypeLayout type_layout;
-  IRType ir_type = module_.ir_type_table_.getType(ir_type_id);
-  if (auto ir_struct_type = std::get_if<StructIRType>(&ir_type))
-  {
-    StructId struct_id = ir_struct_type->struct_id_;
-    std::vector<IRTypeId> struct_field_type_id_;
-    struct_field_type_id_ = module_.structs_.find(struct_id)->second.types_;
-    for (auto field_ir_type_id : struct_field_type_id_)
-    {
-      auto field_type_layout = getTypeLayout(field_ir_type_id);
-      type_layout.size_ = (type_layout.size_ + field_type_layout.align_ - 1) /
-                          field_type_layout.align_ * field_type_layout.align_;
-      type_layout.size_ += field_type_layout.size_;
-      type_layout.align_ =
-          std::max(type_layout.align_, field_type_layout.align_);
-    }
-    type_layout.size_ = (type_layout.size_ + type_layout.align_ - 1) /
-                        type_layout.align_ * type_layout.align_;
-  }
-  else if (auto ir_array_type = std::get_if<ArrayIRType>(&ir_type))
-  {
-    auto element_type_id = ir_array_type->element_type_id_;
-    auto element_type_layout = getTypeLayout(element_type_id);
-    type_layout.align_ = element_type_layout.align_;
-    type_layout.size_ = element_type_layout.size_ * ir_array_type->length_;
-  }
-  else if (auto ir_void_type = std::get_if<VoidIRType>(&ir_type))
-  {
-    type_layout.align_ = 1;
-    type_layout.size_ = 0;
-  }
-  else if (auto ir_int_type = std::get_if<IntegerIRType>(&ir_type))
-  {
-    type_layout.align_ = (ir_int_type->bit_width_ + 7) / 8;
-    type_layout.size_ = (ir_int_type->bit_width_ + 7) / 8;
-  }
-  else // pointer type
-  {
-    type_layout.align_ = 4;
-    type_layout.size_ = 4;
-  }
-  ir_type_id_to_type_layout_.emplace(ir_type_id, type_layout);
-  return type_layout;
+  return module_.getTypeLayout(ir_type_id);
 }
 
 Value IRGenerator::loadVecLen(Value vec_addr, semantic::TypeId vec_type_id,

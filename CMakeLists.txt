@@ -19,7 +19,9 @@ add_executable(rx-compiler
     src/frontend/AstBuilder.cpp
     src/ir/IRTypeTable.cpp
     src/ir/IRPrinter.cpp
+    src/ir/IRSymbol.cpp
     src/ir/IRGenerator.cpp
+    src/codegen/CodeGenerator.cpp
     generated/RxLexer.cpp
     generated/RxParser.cpp
     src/semantic/SemanticAnalyzer.cpp
