@@ -22,6 +22,7 @@ add_executable(rx-compiler
     src/ir/IRSymbol.cpp
     src/ir/IRGenerator.cpp
     src/codegen/CodeGenerator.cpp
+    src/codegen/AsmEmitter.cpp
     generated/RxLexer.cpp
     generated/RxParser.cpp
     src/semantic/SemanticAnalyzer.cpp
