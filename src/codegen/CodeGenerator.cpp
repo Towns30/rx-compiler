@@ -150,19 +150,19 @@ void CodeGenerator::emitInstruction(const ir::Instruction &inst)
   }
   else if (const auto *call_inst = std::get_if<ir::CallInst>(&inst))
   {
-    (void)call_inst;
+    emitCall(*call_inst);
   }
   else if (const auto *jump_inst = std::get_if<ir::JumpInst>(&inst))
   {
-    (void)jump_inst;
+    emitJump(*jump_inst);
   }
   else if (const auto *branch_inst = std::get_if<ir::BranchInst>(&inst))
   {
-    (void)branch_inst;
+    emitBranch(*branch_inst);
   }
   else if (const auto *ret_inst = std::get_if<ir::ReturnInst>(&inst))
   {
-    (void)ret_inst;
+    emitReturn(*ret_inst);
   }
   else if (const auto *phi_inst = std::get_if<ir::PhiInst>(&inst))
   {
@@ -356,6 +356,105 @@ void CodeGenerator::emitCast(const ir::CastInst &inst)
   const int dst_offset = frame_.value_offsets_.at(inst.return_value_.value_id_);
   const std::size_t dst_size = module_->getTypeLayout(inst.to_type_id_).size_;
   emitStoreToS0("t0", dst_offset, dst_size);
+}
+
+void CodeGenerator::emitJump(const ir::JumpInst &inst)
+{
+  emitter_->emitJ(getBlockLabel(current_func_id_, inst.target_block_id_));
+}
+
+void CodeGenerator::emitBranch(const ir::BranchInst &inst)
+{
+  emitLoadScalarOperand(inst.cond_operand_, "t0");
+  const std::string false_jump_label = nextLabel("br"); // 小跳
+  emitter_->emitBeqz("t0", false_jump_label);
+  emitter_->emitJ(getBlockLabel(current_func_id_, inst.true_block_id_));
+  emitter_->emitLabel(false_jump_label);
+  emitter_->emitJ(getBlockLabel(current_func_id_, inst.false_block_id_));
+}
+
+void CodeGenerator::emitReturn(const ir::ReturnInst &inst)
+{
+  if (inst.return_operand_.has_value())
+  {
+    const ir::Operand &ret_op = inst.return_operand_.value();
+    const ir::IRTypeId ret_type_id = ir::getOperandTypeId(ret_op);
+    ir::TypeLayout layout = module_->getTypeLayout(ret_type_id);
+    if (layout.size_ > 0)
+    {
+      if (isCompoundType(ret_type_id, *module_))
+      {
+        const ir::Value &ret_val = std::get<ir::Value>(ret_op);
+        const int src_offset = frame_.value_offsets_.at(ret_val.value_id_);
+        emitAddrFromS0("t4", src_offset);
+        emitLoadFromS0("t3", frame_.sret_ptr_offset_.value(), 4);
+        emitMemCopy("t3", "t4", layout.size_, layout.align_);
+      }
+      else
+      {
+        emitLoadScalarOperand(ret_op, "a0");
+      }
+    }
+  }
+  emitter_->emitJ(getEpilogueLabel(current_func_id_));
+}
+
+void CodeGenerator::emitCall(const ir::CallInst &inst)
+{
+  ir::TypeLayout ret_layout = module_->getTypeLayout(inst.return_type_id_);
+  const bool has_sret =
+      isCompoundType(inst.return_type_id_, *module_) && ret_layout.size_ > 0;
+  std::size_t machine_arg_idx = 0;
+  // 需要接收非空复合体
+  if (has_sret)
+  {
+    const int sret_dst_offset =
+        inst.return_value_.has_value()
+            ? frame_.value_offsets_.at(inst.return_value_.value().value_id_)
+            : frame_.discard_sret_offset_;
+    emitAddrFromS0("a0", sret_dst_offset);
+    machine_arg_idx = 1;
+  }
+  // 传参
+  for (const ir::Operand &arg : inst.arg_operands_)
+  {
+    // 准备参数
+    const ir::IRTypeId arg_type_id = ir::getOperandTypeId(arg);
+    ir::TypeLayout arg_layout = module_->getTypeLayout(arg_type_id);
+    if (arg_layout.size_ == 0)
+    {
+      continue;
+    }
+    if (isCompoundType(arg_type_id, *module_))
+    {
+      const ir::Value &arg_val = std::get<ir::Value>(arg);
+      emitAddrFromS0("t0", frame_.value_offsets_.at(arg_val.value_id_));
+    }
+    else
+    {
+      emitLoadScalarOperand(arg, "t0");
+    }
+    // 传递参数
+    if (machine_arg_idx < 8)
+    {
+      emitter_->emitMv("a" + std::to_string(machine_arg_idx), "t0");
+    }
+    else
+    {
+      const int arg_offset = static_cast<int>((machine_arg_idx - 8) * 4);
+      emitStoreOffset("t0", "sp", arg_offset, 4);
+    }
+    machine_arg_idx++;
+  }
+  // 函数调用
+  emitter_->emitCall(getFunctionSymbol(inst.func_id_));
+  // 接收返回值
+  if (inst.return_value_.has_value() && ret_layout.size_ > 0 && !has_sret)
+  {
+    const int ret_offset =
+        frame_.value_offsets_.at(inst.return_value_.value().value_id_);
+    emitStoreToS0("a0", ret_offset, ret_layout.size_);
+  }
 }
 
 bool CodeGenerator::isImm12(int imm) const

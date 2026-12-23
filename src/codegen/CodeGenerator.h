@@ -24,6 +24,10 @@ private:
   void emitBinary(const ir::BinaryInst &inst);
   void emitCompare(const ir::CompareInst &inst);
   void emitCast(const ir::CastInst &inst);
+  void emitJump(const ir::JumpInst &inst);
+  void emitBranch(const ir::BranchInst &inst);
+  void emitReturn(const ir::ReturnInst &inst);
+  void emitCall(const ir::CallInst &inst);
 
   bool isImm12(int imm) const; // 是否是12位立即数
   std::string nextLabel(const char *prefix);
