@@ -38,7 +38,324 @@ void CodeGenerator::generateAsm(ir::Module &module, std::ostream &output)
 
 void CodeGenerator::emitFunction(const ir::Function &function)
 {
-  (void)function;
+  current_func_id_ = function.func_id_;
+  // 算函数占内存空间大小
+  frame_ = buildFrameLayout(function, *module_);
+  // global和label
+  const std::string func_symbol = getFunctionSymbol(function.func_id_);
+  emitter_->emitDirective(".globl " + func_symbol);
+  emitter_->emitLabel(func_symbol);
+  // 开栈帧，存ra, 调用者s0, 计算s0, sp
+  emitAddImm("sp", "sp", -frame_.frame_size_);
+  emitStoreOffset("ra", "sp", frame_.frame_size_ - 4, 4);
+  emitStoreOffset("s0", "sp", frame_.frame_size_ - 8, 4);
+  emitAddImm("s0", "sp", frame_.frame_size_);
+  // 接收 sret指针与函数参数
+  std::size_t machine_arg_idx = 0;
+  if (frame_.sret_ptr_offset_.has_value())
+  {
+    emitStoreToS0("a0", frame_.sret_ptr_offset_.value(), 4);
+    machine_arg_idx = 1;
+  }
+  // 将所有参数存到给其开好的栈内存中
+  for (const ir::Value &arg : function.arg_values_)
+  {
+    // 参数大小和布局
+    ir::TypeLayout layout = module_->getTypeLayout(arg.type_id_);
+    if (layout.size_ == 0)
+    {
+      continue;
+    }
+    const int dst_offset = frame_.value_offsets_.at(arg.value_id_); // 目标栈内存位置
+    if (isCompoundType(arg.type_id_, *module_)) // 如果是复合体，传的是地址，需要将给形参地址的内容拷贝到栈内存的目标地址
+    {
+      emitAddrFromS0("t3", dst_offset);
+      if (machine_arg_idx < 8) // 前8（7）个参数，在寄存器里
+      {
+        emitMemCopy("t3", "a" + std::to_string(machine_arg_idx), layout.size_,
+                    layout.align_);
+      }
+      else // 多余参数，先将参数的地址load到寄存器里
+      {
+        const int caller_arg_offset =
+            static_cast<int>((machine_arg_idx - 8) * 4);
+        emitLoadFromS0("t4", caller_arg_offset, 4);
+        emitMemCopy("t3", "t4", layout.size_, layout.align_);
+      }
+    }
+    else // 普通类型i1, i32, ptr
+    {
+      if (machine_arg_idx < 8) // 前8（7）个参数，直接store
+      {
+        emitStoreToS0("a" + std::to_string(machine_arg_idx), dst_offset,
+                      layout.size_);
+      }
+      else // 多余参数，先load，再store
+      {
+        const int caller_arg_offset =
+            static_cast<int>((machine_arg_idx - 8) * 4);
+        emitLoadFromS0("t0", caller_arg_offset, layout.size_);
+        emitStoreToS0("t0", dst_offset, layout.size_);
+      }
+    }
+    machine_arg_idx++;
+  }
+  // 基本块label
+  for (const ir::BasicBlock &block : function.basic_blocks_)
+  {
+    emitter_->emitLabel(getBlockLabel(function.func_id_, block.block_id_));
+    for (const ir::Instruction &inst : block.instructions_)
+    {
+      emitInstruction(inst);
+    }
+  }
+  // 函数结束label：恢复s0, ra, sp（现在的s0)
+  emitter_->emitLabel(getEpilogueLabel(function.func_id_));
+  emitter_->emitMv("t0", "s0");
+  emitter_->emitLw("ra", -4, "t0");
+  emitter_->emitLw("s0", -8, "t0");
+  emitter_->emitMv("sp", "t0");
+  emitter_->emitRet();
+}
+
+void CodeGenerator::emitInstruction(const ir::Instruction &inst)
+{
+  if (const auto *alloca_inst = std::get_if<ir::AllocaInst>(&inst))
+  {
+    emitAlloca(*alloca_inst);
+  }
+  else if (const auto *load_inst = std::get_if<ir::LoadInst>(&inst))
+  {
+    emitLoad(*load_inst);
+  }
+  else if (const auto *store_inst = std::get_if<ir::StoreInst>(&inst))
+  {
+    emitStore(*store_inst);
+  }
+  else if (const auto *bin_inst = std::get_if<ir::BinaryInst>(&inst))
+  {
+    emitBinary(*bin_inst);
+  }
+  else if (const auto *cmp_inst = std::get_if<ir::CompareInst>(&inst))
+  {
+    emitCompare(*cmp_inst);
+  }
+  else if (const auto *cast_inst = std::get_if<ir::CastInst>(&inst))
+  {
+    emitCast(*cast_inst);
+  }
+  else if (const auto *gep_inst = std::get_if<ir::GetElementPtrInst>(&inst))
+  {
+    (void)gep_inst;
+  }
+  else if (const auto *call_inst = std::get_if<ir::CallInst>(&inst))
+  {
+    (void)call_inst;
+  }
+  else if (const auto *jump_inst = std::get_if<ir::JumpInst>(&inst))
+  {
+    (void)jump_inst;
+  }
+  else if (const auto *branch_inst = std::get_if<ir::BranchInst>(&inst))
+  {
+    (void)branch_inst;
+  }
+  else if (const auto *ret_inst = std::get_if<ir::ReturnInst>(&inst))
+  {
+    (void)ret_inst;
+  }
+  else if (const auto *phi_inst = std::get_if<ir::PhiInst>(&inst))
+  {
+    (void)phi_inst;
+  }
+}
+
+void CodeGenerator::emitAlloca(const ir::AllocaInst &inst)
+{
+  const int data_offset =
+      frame_.alloca_data_offsets_.at(inst.return_ptr_.value_id_);
+  const int ptr_offset = frame_.value_offsets_.at(inst.return_ptr_.value_id_);
+  emitAddrFromS0("t0", data_offset);
+  emitStoreToS0("t0", ptr_offset, 4);
+}
+
+void CodeGenerator::emitLoad(const ir::LoadInst &inst)
+{
+  ir::TypeLayout layout = module_->getTypeLayout(inst.type_id_);
+  if (layout.size_ == 0)
+  {
+    return;
+  }
+  const int ptr_offset = frame_.value_offsets_.at(inst.ptr_.value_id_);
+  const int dst_offset = frame_.value_offsets_.at(inst.return_value_.value_id_);
+  if (isCompoundType(inst.type_id_, *module_))
+  {
+    emitLoadFromS0("t4", ptr_offset, 4);
+    emitAddrFromS0("t3", dst_offset);
+    emitMemCopy("t3", "t4", layout.size_, layout.align_);
+    return;
+  }
+  emitLoadFromS0("t0", ptr_offset, 4);
+  emitLoadOffset("t1", "t0", 0, layout.size_);
+  emitStoreToS0("t1", dst_offset, layout.size_);
+}
+
+void CodeGenerator::emitStore(const ir::StoreInst &inst)
+{
+  ir::TypeLayout layout = module_->getTypeLayout(inst.type_id_);
+  if (layout.size_ == 0)
+  {
+    return;
+  }
+  const int ptr_offset = frame_.value_offsets_.at(inst.ptr_.value_id_);
+  if (isCompoundType(inst.type_id_, *module_))
+  {
+    const ir::Value &val = std::get<ir::Value>(inst.operand_);
+    const int src_offset = frame_.value_offsets_.at(val.value_id_);
+    emitAddrFromS0("t4", src_offset);
+    emitLoadFromS0("t3", ptr_offset, 4);
+    emitMemCopy("t3", "t4", layout.size_, layout.align_);
+    return;
+  }
+  emitLoadScalarOperand(inst.operand_, "t0");
+  emitLoadFromS0("t1", ptr_offset, 4);
+  emitStoreOffset("t0", "t1", 0, layout.size_);
+}
+
+void CodeGenerator::emitBinary(const ir::BinaryInst &inst)
+{
+  emitLoadScalarOperand(inst.lhs_operand_, "t0");
+  emitLoadScalarOperand(inst.rhs_operand_, "t1");
+  switch (inst.op_)
+  {
+  case ir::BinaryOp::Add:
+    emitter_->emitAdd("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::Sub:
+    emitter_->emitSub("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::Mul:
+    emitter_->emitMul("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::SignedDiv:
+    emitter_->emitDiv("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::UnsignedDiv:
+    emitter_->emitDivu("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::SignedRem:
+    emitter_->emitRem("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::UnsignedRem:
+    emitter_->emitRemu("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::BitAnd:
+    emitter_->emitAnd("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::BitOr:
+    emitter_->emitOr("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::BitXor:
+    emitter_->emitXor("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::ShiftLeft:
+    emitter_->emitSll("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::LogicalShiftRight:
+    emitter_->emitSrl("t0", "t0", "t1");
+    break;
+  case ir::BinaryOp::ArithmeticShiftRight:
+    emitter_->emitSra("t0", "t0", "t1");
+    break;
+  }
+  const int dst_offset = frame_.value_offsets_.at(inst.return_value_.value_id_);
+  const std::size_t size = module_->getTypeLayout(inst.type_id_).size_;
+  emitStoreToS0("t0", dst_offset, size);
+}
+
+void CodeGenerator::emitCompare(const ir::CompareInst &inst)
+{
+  emitLoadScalarOperand(inst.lhs_operand_, "t0");
+  emitLoadScalarOperand(inst.rhs_operand_, "t1");
+  switch (inst.op_)
+  {
+  case ir::CompareOp::Equal:
+    emitter_->emitSub("t0", "t0", "t1");
+    emitter_->emitSeqz("t0", "t0");
+    break;
+  case ir::CompareOp::NotEqual:
+    emitter_->emitSub("t0", "t0", "t1");
+    emitter_->emitSnez("t0", "t0");
+    break;
+  case ir::CompareOp::SignedLess:
+    emitter_->emitSlt("t0", "t0", "t1");
+    break;
+  case ir::CompareOp::SignedLessEqual:
+    emitter_->emitSlt("t0", "t1", "t0");
+    emitter_->emitXori("t0", "t0", 1);
+    break;
+  case ir::CompareOp::SignedGreater:
+    emitter_->emitSlt("t0", "t1", "t0");
+    break;
+  case ir::CompareOp::SignedGreaterEqual:
+    emitter_->emitSlt("t0", "t0", "t1");
+    emitter_->emitXori("t0", "t0", 1);
+    break;
+  case ir::CompareOp::UnsignedLess:
+    emitter_->emitSltu("t0", "t0", "t1");
+    break;
+  case ir::CompareOp::UnsignedLessEqual:
+    emitter_->emitSltu("t0", "t1", "t0");
+    emitter_->emitXori("t0", "t0", 1);
+    break;
+  case ir::CompareOp::UnsignedGreater:
+    emitter_->emitSltu("t0", "t1", "t0");
+    break;
+  case ir::CompareOp::UnsignedGreaterEqual:
+    emitter_->emitSltu("t0", "t0", "t1");
+    emitter_->emitXori("t0", "t0", 1);
+    break;
+  }
+  const int dst_offset = frame_.value_offsets_.at(inst.return_value_.value_id_);
+  emitStoreToS0("t0", dst_offset, 1);
+}
+
+void CodeGenerator::emitCast(const ir::CastInst &inst)
+{
+  emitLoadScalarOperand(inst.from_operand_, "t0");
+  switch (inst.op_)
+  {
+  case ir::CastOp::Trunc:
+  {
+    ir::IRType to_type = module_->ir_type_table_.getType(inst.to_type_id_);
+    if (const auto *int_type = std::get_if<ir::IntegerIRType>(&to_type))
+    {
+      if (int_type->bit_width_ == 1)
+      {
+        emitter_->emitAndi("t0", "t0", 1);
+      }
+    }
+    break;
+  }
+  case ir::CastOp::ZeroExt:
+    // lbu 与 i1 常量已零扩展，无需额外指令
+    break;
+  case ir::CastOp::SignExt:
+  {
+    ir::IRType from_type = module_->ir_type_table_.getType(inst.from_type_id_);
+    if (const auto *int_type = std::get_if<ir::IntegerIRType>(&from_type))
+    {
+      if (int_type->bit_width_ == 1)
+      {
+        emitter_->emitNeg("t0", "t0");
+      }
+    }
+    break;
+  }
+  }
+  const int dst_offset = frame_.value_offsets_.at(inst.return_value_.value_id_);
+  const std::size_t dst_size = module_->getTypeLayout(inst.to_type_id_).size_;
+  emitStoreToS0("t0", dst_offset, dst_size);
 }
 
 bool CodeGenerator::isImm12(int imm) const

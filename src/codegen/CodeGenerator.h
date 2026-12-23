@@ -17,6 +17,13 @@ public:
 
 private:
   void emitFunction(const ir::Function &function);
+  void emitInstruction(const ir::Instruction &inst);
+  void emitAlloca(const ir::AllocaInst &inst);
+  void emitLoad(const ir::LoadInst &inst);
+  void emitStore(const ir::StoreInst &inst);
+  void emitBinary(const ir::BinaryInst &inst);
+  void emitCompare(const ir::CompareInst &inst);
+  void emitCast(const ir::CastInst &inst);
 
   bool isImm12(int imm) const; // 是否是12位立即数
   std::string nextLabel(const char *prefix);
@@ -39,6 +46,7 @@ private:
   AsmEmitter *emitter_ = nullptr;
   ir::Module *module_ = nullptr;
   FrameLayout frame_; // 当前正在翻译的函数栈信息
+  FunctionId current_func_id_ = 0;
   std::size_t label_counter_ = 0;
 };
 
