@@ -1044,9 +1044,14 @@ IRGenerator::generateBreakExpr(const BreakExpr *break_expr,
   if (value_result.operand_.has_value())
   {
     // 有返回值，且真能break出去
-    context.break_incomings_.push_back(
-        PhiIncoming{.block_id_ = getCurrentBlock().block_id_,
-                    .operand_ = value_result.operand_.value()});
+    if (!context.break_result_ptr_.has_value()) // 第一次有值break, 需alloca result_ptr并记录在loopContext里面
+    {
+      IRTypeId type_id = getOperandTypeId(value_result.operand_.value());
+      context.break_result_ptr_ = emitEntryAlloca(type_id);
+      context.break_result_type_id_ = type_id;
+    }
+    emitStore(value_result.operand_.value(),
+              context.break_result_ptr_.value());
   }
   // jump到loop_out
   emitJump(context.break_block_id_.value());
@@ -1060,8 +1065,7 @@ IRGenerator::generateLoopExpr(const LoopExpr *loop_expr,
   BlockId loop_body_block_id = newBlock();
   emitJump(loop_body_block_id);
   loop_stack_.push_back(LoopContext{.continue_block_id_ = loop_body_block_id,
-                                    .break_block_id_ = std::nullopt,
-                                    .break_incomings_ = {}});
+                                    .break_block_id_ = std::nullopt});
   setInsertPoint(loop_body_block_id);
   ExprResult body_result =
       generateExpr(loop_expr->block_expr_.get(), semantic_ctx);
@@ -1077,21 +1081,14 @@ IRGenerator::generateLoopExpr(const LoopExpr *loop_expr,
     return ExprResult{.terminated_ = true, .operand_ = std::nullopt};
   }
   setInsertPoint(context.break_block_id_.value());
-  if (context.break_incomings_.empty())
+  if (!context.break_result_ptr_.has_value())
   {
     // 返回都是unit
     return ExprResult{.terminated_ = false, .operand_ = std::nullopt};
   }
-  if (context.break_incomings_.size() == 1)
-  {
-    // 一个break不用创建phi
-    return ExprResult{.terminated_ = false,
-                      .operand_ = context.break_incomings_[0].operand_};
-  }
-  IRTypeId type_id = getOperandTypeId(context.break_incomings_[0].operand_);
-  return ExprResult{.terminated_ = false,
-                    .operand_ =
-                        emitPhi(type_id, std::move(context.break_incomings_))};
+  Value result = emitLoad(context.break_result_type_id_.value(),
+                          context.break_result_ptr_.value());
+  return ExprResult{.terminated_ = false, .operand_ = result};
 }
 
 ExprResult
@@ -1111,8 +1108,7 @@ IRGenerator::generateWhileExpr(const WhileExpr *while_expr,
   BlockId out_block_id = newBlock();
   emitBranch(condition_result.operand_.value(), body_block_id, out_block_id);
   loop_stack_.push_back(LoopContext{.continue_block_id_ = condition_block_id,
-                                    .break_block_id_ = out_block_id,
-                                    .break_incomings_ = {}});
+                                    .break_block_id_ = out_block_id});
   setInsertPoint(body_block_id);
   ExprResult body_result =
       generateExpr(while_expr->block_expr_.get(), semantic_ctx);
@@ -1164,6 +1160,23 @@ ExprResult IRGenerator::generateIfExpr(const IfExpr *if_expr,
     }
     // 至少一侧正常结束时，才创建合并块
     BlockId merge_block_id = newBlock();
+    const bool has_merged_value = !then_result.terminated_ &&
+                                  !else_result.terminated_ &&
+                                  then_result.operand_.has_value();
+    if (has_merged_value)
+    {
+      IRTypeId type_id = getOperandTypeId(then_result.operand_.value());
+      Value result_ptr = emitEntryAlloca(type_id); // phi value
+      setInsertPoint(then_end_block_id);
+      emitStore(then_result.operand_.value(), result_ptr);
+      emitJump(merge_block_id);
+      setInsertPoint(else_end_block_id);
+      emitStore(else_result.operand_.value(), result_ptr);
+      emitJump(merge_block_id);
+      setInsertPoint(merge_block_id);
+      return ExprResult{.terminated_ = false,
+                        .operand_ = emitLoad(type_id, result_ptr)};
+    }
     if (!then_result.terminated_)
     {
       setInsertPoint(then_end_block_id);
@@ -1183,20 +1196,6 @@ ExprResult IRGenerator::generateIfExpr(const IfExpr *if_expr,
     if (else_result.terminated_)
     {
       return then_result;
-    }
-    // 若block有值
-    if (then_result.operand_.has_value())
-    {
-      std::vector<PhiIncoming> incomings;
-      incomings.push_back(
-          PhiIncoming{.block_id_ = then_end_block_id,
-                      .operand_ = then_result.operand_.value()});
-      incomings.push_back(
-          PhiIncoming{.block_id_ = else_end_block_id,
-                      .operand_ = else_result.operand_.value()});
-      IRTypeId type_id = getOperandTypeId(then_result.operand_.value());
-      return ExprResult{.terminated_ = false,
-                        .operand_ = emitPhi(type_id, std::move(incomings))};
     }
     // 无值则返回 unit
     return ExprResult{.terminated_ = false, .operand_ = std::nullopt};
@@ -1228,22 +1227,29 @@ IRGenerator::generateLogicalExpr(const BinaryExpr *binary_expr,
     return lhs_result;
   }
   IRTypeId bool_type_id = module_.ir_type_table_.getOrCreateIntegerType(1);
-  BlockId lhs_end_block_id = getCurrentBlock().block_id_;
   BlockId rhs_block_id = newBlock();
   BlockId merge_block_id = newBlock();
   std::uint64_t short_value;
   if (binary_expr->op_ == BinaryOperator::LogicalAnd)
   {
     short_value = 0;
-    emitBranch(lhs_result.operand_.value(), rhs_block_id, merge_block_id);
   }
   else
   {
     short_value = 1;
-    emitBranch(lhs_result.operand_.value(), merge_block_id, rhs_block_id);
   }
   Operand short_operand =
       IntegerConst{.value_ = short_value, .type_id_ = bool_type_id};
+  Value result_ptr = emitEntryAlloca(bool_type_id);
+  emitStore(short_operand, result_ptr);
+  if (binary_expr->op_ == BinaryOperator::LogicalAnd)
+  {
+    emitBranch(lhs_result.operand_.value(), rhs_block_id, merge_block_id);
+  }
+  else
+  {
+    emitBranch(lhs_result.operand_.value(), merge_block_id, rhs_block_id);
+  }
   // rhs block
   setInsertPoint(rhs_block_id);
   ExprResult rhs_result = generateExpr(binary_expr->rhs_.get(), semantic_ctx);
@@ -1253,17 +1259,11 @@ IRGenerator::generateLogicalExpr(const BinaryExpr *binary_expr,
     setInsertPoint(merge_block_id);
     return ExprResult{.terminated_ = false, .operand_ = short_operand};
   }
-  // 可能会出现右侧生成了很多个block，需要知道现在在哪个block
-  BlockId rhs_end_block_id = getCurrentBlock().block_id_;
+  emitStore(rhs_result.operand_.value(), result_ptr);
   emitJump(merge_block_id);
   setInsertPoint(merge_block_id);
-  std::vector<PhiIncoming> incomings;
-  incomings.push_back(
-      PhiIncoming{.block_id_ = lhs_end_block_id, .operand_ = short_operand});
-  incomings.push_back(PhiIncoming{.block_id_ = rhs_end_block_id,
-                                  .operand_ = rhs_result.operand_.value()});
   return ExprResult{.terminated_ = false,
-                    .operand_ = emitPhi(bool_type_id, std::move(incomings))};
+                    .operand_ = emitLoad(bool_type_id, result_ptr)};
 }
 
 ExprResult
@@ -2558,6 +2558,18 @@ Value IRGenerator::emitAlloca(IRTypeId type_id)
   alloca_inst.return_ptr_ =
       newValue(module_.ir_type_table_.getOrCreatePointerType());
   emit(alloca_inst);
+  return alloca_inst.return_ptr_;
+}
+Value IRGenerator::emitEntryAlloca(IRTypeId type_id) // 将alloca放到当前函数开头，保证后续指令都看得到
+{
+  AllocaInst alloca_inst;
+  alloca_inst.type_id_ = type_id;
+  alloca_inst.return_ptr_ =
+      newValue(module_.ir_type_table_.getOrCreatePointerType());
+  auto &entry_insts = module_.functions_.at(current_function_id_.value())
+                          .basic_blocks_[0]
+                          .instructions_;
+  entry_insts.insert(entry_insts.begin(), alloca_inst);
   return alloca_inst.return_ptr_;
 }
 Value IRGenerator::emitLoad(IRTypeId type_id, Value ptr)

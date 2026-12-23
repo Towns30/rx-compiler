@@ -23,8 +23,9 @@ private:
     BlockId continue_block_id_;
     // while 直接创建out，loop 在首次生成不终止 break 时创建loop_out
     std::optional<BlockId> break_block_id_ = std::nullopt;
-    // 只记录不终止的的 break
-    std::vector<PhiIncoming> break_incomings_;
+    // 只记录带值的 break 槽位
+    std::optional<Value> break_result_ptr_ = std::nullopt;
+    std::optional<IRTypeId> break_result_type_id_ = std::nullopt;
   };
 
   // 约定若终止operand为空
@@ -115,6 +116,7 @@ private:
                                semantic::SemanticContext &semantic_ctx);
   void createLocal(semantic::LocalId local_id, Operand initial_operand);
   Value emitAlloca(IRTypeId type_id);
+  Value emitEntryAlloca(IRTypeId type_id);
   Value emitLoad(IRTypeId type_id, Value ptr);
   void emitStore(Operand operand, Value ptr);
   Value emitBinary(BinaryOp op, Operand lhs_operand, Operand rhs_operand);
