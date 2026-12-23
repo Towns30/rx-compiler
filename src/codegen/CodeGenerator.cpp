@@ -146,7 +146,7 @@ void CodeGenerator::emitInstruction(const ir::Instruction &inst)
   }
   else if (const auto *gep_inst = std::get_if<ir::GetElementPtrInst>(&inst))
   {
-    (void)gep_inst;
+    emitGetElementPtr(*gep_inst);
   }
   else if (const auto *call_inst = std::get_if<ir::CallInst>(&inst))
   {
@@ -356,6 +356,82 @@ void CodeGenerator::emitCast(const ir::CastInst &inst)
   const int dst_offset = frame_.value_offsets_.at(inst.return_value_.value_id_);
   const std::size_t dst_size = module_->getTypeLayout(inst.to_type_id_).size_;
   emitStoreToS0("t0", dst_offset, dst_size);
+}
+
+void CodeGenerator::emitGetElementPtr(const ir::GetElementPtrInst &inst)
+{
+  const int ptr_offset = frame_.value_offsets_.at(inst.ptr_.value_id_);
+  emitLoadFromS0("t0", ptr_offset, 4);
+  ir::IRTypeId cur_type_id = inst.type_id_;
+  // 计算目标地址
+  for (std::size_t i = 0; i < inst.indexs_.size(); i++)
+  {
+    const ir::Operand &index_op = inst.indexs_[i];
+    if (i == 0)
+    {
+      // 第 0 维按整体大小偏移
+      const std::size_t step = module_->getTypeLayout(cur_type_id).size_;
+      if (step == 0)
+      {
+        continue;
+      }
+      if (const auto *imm = std::get_if<ir::IntegerConst>(&index_op))
+      {
+        const int offset = static_cast<int>(imm->value_ * step);
+        emitAddImm("t0", "t0", offset);
+      }
+      else
+      {
+        emitLoadScalarOperand(index_op, "t1");
+        if (step != 1)
+        {
+          emitter_->emitLi("t2", static_cast<std::int32_t>(step));
+          emitter_->emitMul("t1", "t1", "t2");
+        }
+        emitter_->emitAdd("t0", "t0", "t1");
+      }
+      continue;
+    }
+    // 其余维要缩小type
+    ir::IRType cur_type = module_->ir_type_table_.getType(cur_type_id);
+    if (const auto *struct_type = std::get_if<ir::StructIRType>(&cur_type))
+    {
+      const std::size_t field_idx =
+          static_cast<std::size_t>(std::get<ir::IntegerConst>(index_op).value_);
+      const int offset = static_cast<int>(
+          module_->getTypeLayout(cur_type_id).field_offsets_.at(field_idx));
+      emitAddImm("t0", "t0", offset);
+      cur_type_id =
+          module_->structs_.at(struct_type->struct_id_).types_.at(field_idx);
+    }
+    else if (const auto *array_type = std::get_if<ir::ArrayIRType>(&cur_type))
+    {
+      const ir::IRTypeId elem_type_id = array_type->element_type_id_;
+      const std::size_t step = module_->getTypeLayout(elem_type_id).size_;
+      if (step > 0)
+      {
+        if (const auto *imm = std::get_if<ir::IntegerConst>(&index_op))
+        {
+          const int offset = static_cast<int>(imm->value_ * step);
+          emitAddImm("t0", "t0", offset);
+        }
+        else
+        {
+          emitLoadScalarOperand(index_op, "t1");
+          if (step != 1)
+          {
+            emitter_->emitLi("t2", static_cast<std::int32_t>(step));
+            emitter_->emitMul("t1", "t1", "t2");
+          }
+          emitter_->emitAdd("t0", "t0", "t1");
+        }
+      }
+      cur_type_id = elem_type_id;
+    }
+  }
+  // 地址load到value栈槽里
+  const int dst_offset = frame_.value_offsets_.at(inst.return_ptr_.value_id_);
+  emitStoreToS0("t0", dst_offset, 4);
 }
 
 void CodeGenerator::emitJump(const ir::JumpInst &inst)

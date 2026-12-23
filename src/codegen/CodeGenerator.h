@@ -24,6 +24,7 @@ private:
   void emitBinary(const ir::BinaryInst &inst);
   void emitCompare(const ir::CompareInst &inst);
   void emitCast(const ir::CastInst &inst);
+  void emitGetElementPtr(const ir::GetElementPtrInst &inst);
   void emitJump(const ir::JumpInst &inst);
   void emitBranch(const ir::BranchInst &inst);
   void emitReturn(const ir::ReturnInst &inst);
