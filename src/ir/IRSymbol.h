@@ -163,22 +163,10 @@ struct ReturnInst
   std::optional<Operand> return_operand_ = std::nullopt;
 };
 
-struct PhiIncoming
-{
-  BlockId block_id_;
-  Operand operand_;
-};
-
-struct PhiInst
-{
-  Value return_value_;
-  std::vector<PhiIncoming> incomings_;
-};
-
 using Instruction =
     std::variant<AllocaInst, LoadInst, StoreInst, BinaryInst, CompareInst,
                  CastInst, GetElementPtrInst, CallInst, JumpInst, BranchInst,
-                 ReturnInst, PhiInst>;
+                 ReturnInst>;
 
 struct BasicBlock
 {

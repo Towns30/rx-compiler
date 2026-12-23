@@ -50,16 +50,11 @@ FrameLayout buildFrameLayout(const ir::Function &function, ir::Module &module)
   {
     allocValueSlot(arg, module, used_bytes, frame);
   }
-  // phi中转站
-  std::size_t max_phi_bytes = 0;
   // 留给调用函数返回非空复合体的栈空间
   std::size_t max_discard_sret_bytes = 0;
   // 遍历基本块
   for (const ir::BasicBlock &block : function.basic_blocks_)
   {
-    std::size_t phi_count = 0;
-    std::size_t phi_bytes = 0;
-
     for (const ir::Instruction &inst : block.instructions_)
     {
       // alloca需分配alloca栈空间和SSA Value栈空间
@@ -99,20 +94,6 @@ FrameLayout buildFrameLayout(const ir::Function &function, ir::Module &module)
       {
         allocValueSlot(gep_inst->return_ptr_, module, used_bytes, frame);
       }
-      else if (const auto *phi_inst = std::get_if<ir::PhiInst>(&inst))
-      {
-        allocValueSlot(phi_inst->return_value_, module, used_bytes, frame);
-        ir::TypeLayout phi_layout =
-            module.getTypeLayout(phi_inst->return_value_.type_id_);
-        // 更新基本块phi_tmp所占空间
-        if (phi_layout.size_ > 0)
-        {
-          phi_bytes = (phi_bytes + phi_layout.align_ - 1) / phi_layout.align_ *
-                      phi_layout.align_;
-          phi_bytes += phi_layout.size_;
-          phi_count++;
-        }
-      }
       else if (const auto *call_inst = std::get_if<ir::CallInst>(&inst))
       {
         if (call_inst->return_value_.has_value())
@@ -147,15 +128,6 @@ FrameLayout buildFrameLayout(const ir::Function &function, ir::Module &module)
         }
       }
     }
-    if (phi_count >= 2) // 若有至少两个phi，就需要中转转
-    {
-      max_phi_bytes = std::max(max_phi_bytes, phi_bytes);
-    }
-  }
-  // 分配phi_tmp栈空间
-  if (max_phi_bytes > 0)
-  {
-    frame.phi_tmp_base_offset_ = allocSlot(used_bytes, max_phi_bytes, 4);
   }
   // 分配接受非空复合体返回值的栈空间
   if (max_discard_sret_bytes > 0)

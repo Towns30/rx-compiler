@@ -241,25 +241,7 @@ static const char *getCastName(CastOp op)
 
 void IRPrinter::printInstruction(const Instruction &instruction, const Module *module)
 {
-  if (const auto *inst = std::get_if<PhiInst>(&instruction))
-  {
-    printOperand(inst->return_value_);
-    output_ << " = phi ";
-    printType(inst->return_value_.type_id_);
-    output_ << ' ';
-    for (std::size_t i = 0; i < inst->incomings_.size(); i++)
-    {
-      if (i != 0)
-      {
-        output_ << ", ";
-      }
-      const PhiIncoming &incoming = inst->incomings_[i];
-      output_ << "[ ";
-      printOperand(incoming.operand_);
-      output_ << ", %bb" << incoming.block_id_ << " ]";
-    }
-  }
-  else if (const auto *inst = std::get_if<AllocaInst>(&instruction))
+  if (const auto *inst = std::get_if<AllocaInst>(&instruction))
   {
     output_ << "%v" << inst->return_ptr_.value_id_ << " = alloca ";
     printType(inst->type_id_);

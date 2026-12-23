@@ -2653,13 +2653,6 @@ Value IRGenerator::emitGetElementPtr(IRTypeId type_id, Value ptr,
   return result;
 }
 
-Value IRGenerator::emitPhi(IRTypeId type_id, std::vector<PhiIncoming> incomings)
-{
-  Value result = newValue(type_id);
-  emit(PhiInst{.return_value_ = result, .incomings_ = std::move(incomings)});
-  return result;
-}
-
 void IRGenerator::emitJump(BlockId target_block_id)
 {
   JumpInst jump_inst;

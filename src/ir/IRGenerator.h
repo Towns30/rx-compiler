@@ -125,7 +125,6 @@ private:
   std::optional<Value> emitCall(FunctionId func_id, std::vector<Operand> arguments);
   Value emitGetElementPtr(IRTypeId type_id, Value ptr,
                           std::vector<Operand> indices);
-  Value emitPhi(IRTypeId type_id, std::vector<PhiIncoming> incomings);
   void emitJump(BlockId target_block_id);
   void emitBranch(Operand condition, BlockId true_block_id,
                   BlockId false_block_id);

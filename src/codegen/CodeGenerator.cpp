@@ -164,10 +164,6 @@ void CodeGenerator::emitInstruction(const ir::Instruction &inst)
   {
     emitReturn(*ret_inst);
   }
-  else if (const auto *phi_inst = std::get_if<ir::PhiInst>(&inst))
-  {
-    (void)phi_inst;
-  }
 }
 
 void CodeGenerator::emitAlloca(const ir::AllocaInst &inst)
